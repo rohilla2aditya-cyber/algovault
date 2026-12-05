@@ -52,7 +52,7 @@ st.markdown(f"""
 
 # --- 1. MARKET & DATA SETTINGS ---
 st.sidebar.header("1. Market & Data Settings")
-ticker = st.sidebar.text_input("Stock Ticker (add .NS for NSE stocks)", value="RELIANCE.NS").strip().upper()
+ticker = st.sidebar.text_input("Stock Ticker (for Single Backtest)", value="RELIANCE.NS").strip().upper()
 interval = st.sidebar.selectbox("Timeframe", ["5m", "15m", "1d", "1wk", "1mo"], index=2)
 
 if interval in ["5m", "15m"]:
@@ -81,7 +81,7 @@ active_strategy = st.sidebar.radio(
 use_ma = active_strategy in ["Only 3 Moving Averages", "Both (3-MA + RSI Combined)"]
 use_rsi = active_strategy in ["Only RSI", "Both (3-MA + RSI Combined)"]
 
-# --- MOVING AVERAGES SETTINGS (Only visible if selected) ---
+# --- MOVING AVERAGES SETTINGS ---
 if use_ma:
     st.sidebar.subheader("📈 3 Moving Averages Settings")
     ma_type = st.sidebar.radio("Moving Average Type", ["EMA", "SMA"], horizontal=True)
@@ -98,7 +98,7 @@ if use_ma:
 else:
     ma_type, fast_len, mid_len, slow_len, entry_mode = "EMA", 9, 21, 50, ""
 
-# --- RSI STRATEGY SETTINGS (Only visible if selected) ---
+# --- RSI STRATEGY SETTINGS ---
 if use_rsi:
     st.sidebar.subheader("📊 RSI Strategy Settings")
     if active_strategy == "Only RSI":
@@ -133,9 +133,8 @@ st.sidebar.header("4. Capital & Costs")
 initial_capital = st.sidebar.number_input("Initial Capital (₹)", min_value=10000, value=100000, step=10000)
 commission = st.sidebar.number_input("Brokerage + Taxes per Trade (%)", min_value=0.0, max_value=2.0, value=0.1, step=0.05) / 100
 
-run_btn = st.sidebar.button("🚀 Run Backtest", type="primary")
 
-
+# --- HELPER FUNCTIONS ---
 def calc_ma(series, length, kind):
     if kind == "EMA":
         return series.ewm(span=length, adjust=False).mean()
@@ -152,177 +151,211 @@ def calc_rsi(series, period=14):
     return 100 - (100 / (1 + rs))
 
 
-if run_btn:
-    if use_ma and not (fast_len < mid_len < slow_len):
-        st.error("❌ Invalid MA order: Fast MA must be less than Medium MA, and Medium MA must be less than Slow MA.")
-    else:
-        with st.spinner(f"Fetching market data for {ticker} ({interval}, {period})..."):
-            df = yf.download(ticker, period=period, interval=interval, progress=False)
+def run_strategy_engine(sym):
+    df = yf.download(sym, period=period, interval=interval, progress=False)
+    if df is None or df.empty:
+        return None, "No data found"
 
-        if df is None or df.empty:
-            st.error("❌ No data found! Please check the ticker symbol, timeframe, or period.")
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df = df[["Open", "High", "Low", "Close"]].dropna().copy()
+
+    if use_ma:
+        df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
+        df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
+        df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
+
+    if use_rsi:
+        df["RSI"] = calc_rsi(df["Close"], rsi_period)
+
+    df.dropna(inplace=True)
+    if len(df) < 5:
+        return None, "Not enough candles"
+
+    # 1. MA Signals
+    if use_ma:
+        if entry_mode.startswith("Fast crosses above Medium"):
+            df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
+            df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
         else:
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            df = df[["Open", "High", "Low", "Close"]].dropna().copy()
+            df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
+            df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
 
-            if use_ma:
-                df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
-                df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
-                df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
+        df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
+        df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
+        ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
+        df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
+    else:
+        ma_entry = pd.Series(True, index=df.index)
+        df["MA_Exit_Sig"] = False
 
-            if use_rsi:
-                df["RSI"] = calc_rsi(df["Close"], rsi_period)
-
-            df.dropna(inplace=True)
-
-            if len(df) < 5:
-                st.error("❌ Not enough candles remaining after indicator calculation. Try increasing the Time Period.")
+    # 2. RSI Signals
+    if use_rsi:
+        df["Prev_RSI"] = df["RSI"].shift(1)
+        if active_strategy == "Only RSI":
+            if rsi_rule.startswith("Oversold Cross Up"):
+                rsi_entry = (df["Prev_RSI"] < rsi_lower) & (df["RSI"] >= rsi_lower)
             else:
-                # 1. Calculate MA Signals if enabled
-                if use_ma:
-                    if entry_mode.startswith("Fast crosses above Medium"):
-                        df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
-                        df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
-                    else:
-                        df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
-                        df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
+                rsi_entry = (df["Prev_RSI"] <= 50) & (df["RSI"] > 50)
+        else:
+            rsi_entry = (df["RSI"] >= rsi_lower) & (df["RSI"] <= rsi_upper)
+    else:
+        rsi_entry = pd.Series(True, index=df.index)
 
-                    df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
-                    df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
-                    ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
-                    df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
-                else:
-                    ma_entry = pd.Series(True, index=df.index)
-                    df["MA_Exit_Sig"] = False
+    df["Final_Entry"] = ma_entry & rsi_entry
 
-                # 2. Calculate RSI Signals if enabled
-                if use_rsi:
-                    df["Prev_RSI"] = df["RSI"].shift(1)
-                    if active_strategy == "Only RSI":
-                        if rsi_rule.startswith("Oversold Cross Up"):
-                            rsi_entry = (df["Prev_RSI"] < rsi_lower) & (df["RSI"] >= rsi_lower)
-                        else:
-                            rsi_entry = (df["Prev_RSI"] <= 50) & (df["RSI"] > 50)
-                    else:
-                        rsi_entry = (df["RSI"] >= rsi_lower) & (df["RSI"] <= rsi_upper)
-                else:
-                    rsi_entry = pd.Series(True, index=df.index)
+    capital = float(initial_capital)
+    shares = 0.0
+    in_position = False
+    entry_price = 0.0
+    entry_date = None
+    sl_price = 0.0
+    tp_price = 0.0
+    equity_curve = []
+    trades_log = []
 
-                # 3. Final Entry Signal
-                df["Final_Entry"] = ma_entry & rsi_entry
+    for i in range(len(df)):
+        row = df.iloc[i]
+        dt = df.index[i]
+        open_p = float(row["Open"])
+        high_p = float(row["High"])
+        low_p = float(row["Low"])
+        close_p = float(row["Close"])
+        rsi_val = float(row["RSI"]) if use_rsi else 50.0
+        final_entry = bool(row["Final_Entry"])
+        ma_exit_sig = bool(row["MA_Exit_Sig"])
 
-                capital = float(initial_capital)
+        if in_position:
+            exit_price = None
+            exit_reason = ""
+
+            if low_p <= sl_price:
+                exit_price = min(open_p, sl_price)
+                exit_reason = "Stop-Loss Hit"
+            elif high_p >= tp_price:
+                exit_price = max(open_p, tp_price)
+                exit_reason = "Take-Profit Hit"
+            elif use_rsi and use_rsi_exit and rsi_val >= rsi_upper:
+                exit_price = close_p
+                exit_reason = f"RSI Overbought ({rsi_upper}+)"
+            elif use_ma and ma_exit_sig:
+                exit_price = close_p
+                exit_reason = "MA Crossover Exit"
+
+            if exit_price is not None:
+                gross_val = shares * exit_price
+                exit_fee = gross_val * commission
+                capital = gross_val - exit_fee
+                pnl_rs = (exit_price - entry_price) * shares - exit_fee
+                pnl_pct = ((exit_price - entry_price) / entry_price) * 100
+                trades_log.append({
+                    "Entry Time": str(entry_date),
+                    "Entry Price (₹)": round(entry_price, 2),
+                    "Exit Time": str(dt),
+                    "Exit Price (₹)": round(exit_price, 2),
+                    "Exit Reason": exit_reason,
+                    "Net PnL (₹)": round(pnl_rs, 2),
+                    "Return (%)": round(pnl_pct, 2)
+                })
                 shares = 0.0
                 in_position = False
-                entry_price = 0.0
-                entry_date = None
-                sl_price = 0.0
-                tp_price = 0.0
-                equity_curve = []
-                trades_log = []
 
-                for i in range(len(df)):
-                    row = df.iloc[i]
-                    dt = df.index[i]
-                    open_p = float(row["Open"])
-                    high_p = float(row["High"])
-                    low_p = float(row["Low"])
-                    close_p = float(row["Close"])
-                    rsi_val = float(row["RSI"]) if use_rsi else 50.0
-                    final_entry = bool(row["Final_Entry"])
-                    ma_exit_sig = bool(row["MA_Exit_Sig"])
+        if (not in_position) and final_entry:
+            entry_price = close_p
+            entry_date = dt
+            entry_fee = capital * commission
+            investable = max(capital - entry_fee, 0.0)
+            shares = investable / entry_price if entry_price > 0 else 0.0
+            capital = 0.0
+            sl_price = entry_price * (1 - sl_pct)
+            tp_price = entry_price * (1 + tp_pct)
+            in_position = True
 
-                    if in_position:
-                        exit_price = None
-                        exit_reason = ""
+        curr_eq = (shares * close_p) if in_position else capital
+        equity_curve.append(curr_eq)
 
-                        if low_p <= sl_price:
-                            exit_price = min(open_p, sl_price)
-                            exit_reason = "Stop-Loss Hit"
-                        elif high_p >= tp_price:
-                            exit_price = max(open_p, tp_price)
-                            exit_reason = "Take-Profit Hit"
-                        elif use_rsi and use_rsi_exit and rsi_val >= rsi_upper:
-                            exit_price = close_p
-                            exit_reason = f"RSI Overbought ({rsi_upper}+)"
-                        elif use_ma and ma_exit_sig:
-                            exit_price = close_p
-                            exit_reason = "MA Crossover Exit"
+    df["Strategy_Equity"] = equity_curve
+    first_close = float(df["Close"].iloc[0])
+    df["Market_Equity"] = initial_capital * (df["Close"] / first_close)
 
-                        if exit_price is not None:
-                            gross_val = shares * exit_price
-                            exit_fee = gross_val * commission
-                            capital = gross_val - exit_fee
-                            pnl_rs = (exit_price - entry_price) * shares - exit_fee
-                            pnl_pct = ((exit_price - entry_price) / entry_price) * 100
-                            trades_log.append({
-                                "Entry Time": str(entry_date),
-                                "Entry Price (₹)": round(entry_price, 2),
-                                "Exit Time": str(dt),
-                                "Exit Price (₹)": round(exit_price, 2),
-                                "Exit Reason": exit_reason,
-                                "Net PnL (₹)": round(pnl_rs, 2),
-                                "Return (%)": round(pnl_pct, 2)
-                            })
-                            shares = 0.0
-                            in_position = False
+    final_strat = float(df["Strategy_Equity"].iloc[-1])
+    final_mkt = float(df["Market_Equity"].iloc[-1])
+    strat_ret = ((final_strat - initial_capital) / initial_capital) * 100
+    mkt_ret = ((final_mkt - initial_capital) / initial_capital) * 100
 
-                    if (not in_position) and final_entry:
-                        entry_price = close_p
-                        entry_date = dt
-                        entry_fee = capital * commission
-                        investable = max(capital - entry_fee, 0.0)
-                        shares = investable / entry_price if entry_price > 0 else 0.0
-                        capital = 0.0
-                        sl_price = entry_price * (1 - sl_pct)
-                        tp_price = entry_price * (1 + tp_pct)
-                        in_position = True
+    rolling_max = df["Strategy_Equity"].cummax()
+    drawdown = (df["Strategy_Equity"] - rolling_max) / rolling_max
+    max_dd = float(drawdown.min()) * 100
 
-                    curr_eq = (shares * close_p) if in_position else capital
-                    equity_curve.append(curr_eq)
+    strat_step_ret = df["Strategy_Equity"].pct_change().dropna()
+    ann_factor = {"5m": np.sqrt(252 * 75), "15m": np.sqrt(252 * 25), "1d": np.sqrt(252), "1wk": np.sqrt(52), "1mo": np.sqrt(12)}[interval]
+    sharpe = (
+        float((strat_step_ret.mean() / strat_step_ret.std()) * ann_factor)
+        if len(strat_step_ret) > 1 and strat_step_ret.std() > 0 else 0.0
+    )
 
-                df["Strategy_Equity"] = equity_curve
-                first_close = float(df["Close"].iloc[0])
-                df["Market_Equity"] = initial_capital * (df["Close"] / first_close)
+    trades_df = pd.DataFrame(trades_log)
+    total_trades = len(trades_df)
+    if total_trades > 0:
+        win_rate = float((trades_df["Net PnL (₹)"] > 0).mean() * 100)
+        gross_wins = float(trades_df.loc[trades_df["Net PnL (₹)"] > 0, "Net PnL (₹)"].sum())
+        gross_losses = float(abs(trades_df.loc[trades_df["Net PnL (₹)"] < 0, "Net PnL (₹)"].sum()))
+        profit_factor = (gross_wins / gross_losses) if gross_losses > 0 else np.inf
+    else:
+        win_rate = 0.0
+        profit_factor = 0.0
 
-                final_strat = float(df["Strategy_Equity"].iloc[-1])
-                final_mkt = float(df["Market_Equity"].iloc[-1])
-                strat_ret = ((final_strat - initial_capital) / initial_capital) * 100
-                mkt_ret = ((final_mkt - initial_capital) / initial_capital) * 100
+    metrics = {
+        "df": df,
+        "trades_df": trades_df,
+        "final_strat": final_strat,
+        "final_mkt": final_mkt,
+        "strat_ret": strat_ret,
+        "mkt_ret": mkt_ret,
+        "max_dd": max_dd,
+        "win_rate": win_rate,
+        "profit_factor": profit_factor,
+        "sharpe": sharpe,
+        "total_trades": total_trades
+    }
+    return metrics, None
 
-                rolling_max = df["Strategy_Equity"].cummax()
-                drawdown = (df["Strategy_Equity"] - rolling_max) / rolling_max
-                max_dd = float(drawdown.min()) * 100
 
-                strat_step_ret = df["Strategy_Equity"].pct_change().dropna()
-                ann_factor = {"5m": np.sqrt(252 * 75), "15m": np.sqrt(252 * 25), "1d": np.sqrt(252), "1wk": np.sqrt(52), "1mo": np.sqrt(12)}[interval]
-                sharpe = (
-                    float((strat_step_ret.mean() / strat_step_ret.std()) * ann_factor)
-                    if len(strat_step_ret) > 1 and strat_step_ret.std() > 0 else 0.0
-                )
+# =========================================================
+# RIGHT SIDE WORKSPACE: TABS FOR SINGLE BACKTEST & SCANNER
+# =========================================================
+tab_single, tab_scanner = st.tabs([
+    "📈 Single Stock Backtest (Detailed)",
+    "🔍 Multi-Stock Scanner & Comparison"
+])
 
-                trades_df = pd.DataFrame(trades_log)
-                total_trades = len(trades_df)
-                if total_trades > 0:
-                    win_rate = float((trades_df["Net PnL (₹)"] > 0).mean() * 100)
-                    gross_wins = float(trades_df.loc[trades_df["Net PnL (₹)"] > 0, "Net PnL (₹)"].sum())
-                    gross_losses = float(abs(trades_df.loc[trades_df["Net PnL (₹)"] < 0, "Net PnL (₹)"].sum()))
-                    profit_factor = (gross_wins / gross_losses) if gross_losses > 0 else np.inf
-                else:
-                    win_rate = 0.0
-                    profit_factor = 0.0
+# --- TAB 1: SINGLE STOCK BACKTEST ---
+with tab_single:
+    run_btn = st.button(f"🚀 Run Single Backtest ({ticker})", type="primary")
+
+    if run_btn:
+        if use_ma and not (fast_len < mid_len < slow_len):
+            st.error("❌ Invalid MA order: Fast MA must be less than Medium MA, and Medium MA must be less than Slow MA.")
+        else:
+            with st.spinner(f"Backtesting {ticker} ({interval}, {period})..."):
+                res, err = run_strategy_engine(ticker)
+
+            if err:
+                st.error(f"❌ {err}! Please check ticker symbol, timeframe, or period.")
+            else:
+                df = res["df"]
+                trades_df = res["trades_df"]
 
                 st.subheader(f"📊 Performance Summary: {ticker} ({interval} | {active_strategy})")
                 c1, c2, c3, c4, c5, c6 = st.columns(6)
-                c1.metric("Final Capital", f"₹{final_strat:,.0f}", f"{strat_ret:.2f}%")
-                c2.metric("Buy & Hold", f"₹{final_mkt:,.0f}", f"{mkt_ret:.2f}%")
-                c3.metric("Max Drawdown", f"{max_dd:.2f}%")
-                c4.metric("Win Rate", f"{win_rate:.1f}%")
-                c5.metric("Profit Factor", "∞" if np.isinf(profit_factor) else f"{profit_factor:.2f}")
-                c6.metric("Sharpe Ratio", f"{sharpe:.2f}")
+                c1.metric("Final Capital", f"₹{res['final_strat']:,.0f}", f"{res['strat_ret']:.2f}%")
+                c2.metric("Buy & Hold", f"₹{res['final_mkt']:,.0f}", f"{res['mkt_ret']:.2f}%")
+                c3.metric("Max Drawdown", f"{res['max_dd']:.2f}%")
+                c4.metric("Win Rate", f"{res['win_rate']:.1f}%")
+                c5.metric("Profit Factor", "∞" if np.isinf(res["profit_factor"]) else f"{res['profit_factor']:.2f}")
+                c6.metric("Sharpe Ratio", f"{res['sharpe']:.2f}")
 
-                # --- EQUITY CURVE ---
+                # Equity Curve
                 st.subheader("💰 Equity Curve: Strategy vs Buy & Hold")
                 fig_eq = go.Figure()
                 fig_eq.add_trace(go.Scatter(x=df.index, y=df["Strategy_Equity"], mode="lines", name="Strategy Equity", line=dict(color="#00CC96", width=2.5)))
@@ -330,17 +363,12 @@ if run_btn:
                 fig_eq.update_layout(template=plotly_template, xaxis_title="Date / Time", yaxis_title="Portfolio (₹)", hovermode="x unified", height=360)
                 st.plotly_chart(fig_eq, use_container_width=True)
 
-                # --- DYNAMIC PRICE & INDICATOR CHART ---
+                # Price & Indicator Chart
                 st.subheader(f"🕯️ Chart & Signals ({active_strategy})")
                 entries_df = df[df["Final_Entry"]]
 
                 if use_rsi:
-                    fig_p = make_subplots(
-                        rows=2, cols=1,
-                        shared_xaxes=True,
-                        vertical_spacing=0.06,
-                        row_heights=[0.72, 0.28]
-                    )
+                    fig_p = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.72, 0.28])
                 else:
                     fig_p = make_subplots(rows=1, cols=1)
 
@@ -363,7 +391,7 @@ if run_btn:
                 fig_p.update_layout(template=plotly_template, hovermode="x unified", height=560 if use_rsi else 420)
                 st.plotly_chart(fig_p, use_container_width=True)
 
-                # --- TRADE LOG ---
+                # Trade Log
                 with st.expander("📋 Completed Trades Log & CSV Download"):
                     if not trades_df.empty:
                         st.dataframe(trades_df.tail(30), use_container_width=True)
@@ -375,3 +403,97 @@ if run_btn:
                         )
                     else:
                         st.info("No trades were triggered with the current strategy settings.")
+    else:
+        st.info("👈 Left sidebar se strategy settings chunein aur upar **🚀 Run Single Backtest** par click karein, ya **🔍 Multi-Stock Scanner** tab par jayein.")
+
+
+# --- TAB 2: MULTI-STOCK SCANNER (RIGHT SIDE) ---
+with tab_scanner:
+    st.subheader("🔍 Multi-Stock Watchlist Comparison")
+    st.caption(f"Current Active Strategy: **{active_strategy}** | Timeframe: **{interval}** | Period: **{period}** | SL: **{sl_pct*100:.1f}%** | TP: **{tp_pct*100:.1f}%**")
+
+    watchlist_input = st.text_area(
+        "Enter Stock Tickers (comma-separated, add .NS for NSE):",
+        value="RELIANCE.NS, HDFCBANK.NS, TCS.NS, INFY.NS, ICICIBANK.NS, SBIN.NS, ADANIPORTS.NS, TATAMOTORS.NS",
+        height=80
+    )
+
+    scan_btn = st.button("⚡ Scan & Compare All Stocks", type="primary")
+
+    if scan_btn:
+        if use_ma and not (fast_len < mid_len < slow_len):
+            st.error("❌ Invalid MA order in sidebar: Fast MA < Medium MA < Slow MA hona chahiye.")
+        else:
+            symbols = [s.strip().upper() for s in watchlist_input.split(",") if s.strip()]
+            if not symbols:
+                st.warning("⚠️ Kam se kam ek stock ticker enter karein.")
+            else:
+                scan_rows = []
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+
+                for idx, sym in enumerate(symbols):
+                    status_text.text(f"Scanning {sym} ({idx+1}/{len(symbols)})...")
+                    res, err = run_strategy_engine(sym)
+                    if res:
+                        pf_display = 999.0 if np.isinf(res["profit_factor"]) else round(res["profit_factor"], 2)
+                        scan_rows.append({
+                            "Stock": sym,
+                            "Final Capital (₹)": round(res["final_strat"], 0),
+                            "Strategy Return (%)": round(res["strat_ret"], 2),
+                            "Buy & Hold (%)": round(res["mkt_ret"], 2),
+                            "Alpha vs Market (%)": round(res["strat_ret"] - res["mkt_ret"], 2),
+                            "Total Trades": res["total_trades"],
+                            "Win Rate (%)": round(res["win_rate"], 1),
+                            "Max Drawdown (%)": round(res["max_dd"], 2),
+                            "Profit Factor": pf_display,
+                            "Sharpe Ratio": round(res["sharpe"], 2)
+                        })
+                    else:
+                        scan_rows.append({
+                            "Stock": sym,
+                            "Final Capital (₹)": 0,
+                            "Strategy Return (%)": 0.0,
+                            "Buy & Hold (%)": 0.0,
+                            "Alpha vs Market (%)": 0.0,
+                            "Total Trades": 0,
+                            "Win Rate (%)": 0.0,
+                            "Max Drawdown (%)": 0.0,
+                            "Profit Factor": 0.0,
+                            "Sharpe Ratio": 0.0
+                        })
+                    progress_bar.progress((idx + 1) / len(symbols))
+
+                status_text.empty()
+                progress_bar.empty()
+
+                scan_df = pd.DataFrame(scan_rows).sort_values(by="Strategy Return (%)", ascending=False).reset_index(drop=True)
+
+                # Top Highlights
+                best_stock = scan_df.iloc[0]
+                m1, m2, m3 = st.columns(3)
+                m1.metric("🏆 Top Performing Stock", best_stock["Stock"], f"{best_stock['Strategy Return (%)']}%")
+                m2.metric("🎯 Best Win Rate", scan_df.loc[scan_df["Win Rate (%)"].idxmax(), "Stock"], f"{scan_df['Win Rate (%)'].max()}%")
+                m3.metric("⚖️ Best Sharpe Ratio", scan_df.loc[scan_df["Sharpe Ratio"].idxmax(), "Stock"], f"{scan_df['Sharpe Ratio'].max()}")
+
+                st.dataframe(scan_df, use_container_width=True)
+
+                # Comparison Bar Chart
+                fig_bar = go.Figure()
+                fig_bar.add_trace(go.Bar(x=scan_df["Stock"], y=scan_df["Strategy Return (%)"], name="Strategy Return (%)", marker_color="#00CC96"))
+                fig_bar.add_trace(go.Bar(x=scan_df["Stock"], y=scan_df["Buy & Hold (%)"], name="Buy & Hold (%)", marker_color="#636EFA"))
+                fig_bar.update_layout(
+                    title="📊 Strategy Return vs Buy & Hold Across Watchlist",
+                    barmode="group",
+                    template=plotly_template,
+                    yaxis_title="Return (%)",
+                    height=380
+                )
+                st.plotly_chart(fig_bar, use_container_width=True)
+
+                st.download_button(
+                    label="⬇️ Download Multi-Stock Comparison (CSV)",
+                    data=scan_df.to_csv(index=False).encode("utf-8"),
+                    file_name=f"AlgoVault_Scanner_{interval}_{period}.csv",
+                    mime="text/csv"
+                )
