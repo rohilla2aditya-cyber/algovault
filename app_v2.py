@@ -306,3 +306,59 @@ if run_btn:
                             file_name=f"{ticker}_{interval}_backtest_trades.csv",
                             mime="text/csv"
                         )
+st.sidebar.markdown("## 📊 RSI Strategy Settings")
+rsi_mode = st.sidebar.selectbox(
+    "RSI Strategy Mode",
+    [
+        "Disabled (Only 3-MA)",
+        "RSI Filter (MA Crossover + RSI Range)",
+        "Standalone RSI (Oversold Cross Up)",
+        "RSI Centerline Cross (Above 50)"
+    ]
+)
+
+if rsi_mode != "Disabled (Only 3-MA)":
+    rsi_period = st.sidebar.number_input("RSI Period", min_value=2, max_value=100, value=14)
+    
+    col1, col2 = st.sidebar.columns(2)
+    with col1:
+        rsi_lower = st.number_input("Oversold / Min RSI", min_value=1, max_value=99, value=30)
+    with col2:
+        rsi_upper = st.number_input("Overbought / Max RSI", min_value=1, max_value=99, value=70)
+        
+    use_rsi_exit = st.sidebar.checkbox("Exit trade when RSI hits Overbought?", value=False)
+else:
+    rsi_period, rsi_lower, rsi_upper, use_rsi_exit = 14, 30, 70, False
+    def calculate_rsi(data, period=14):
+    delta = data['Close'].diff()
+    gain = delta.clip(lower=0)
+    loss = -1 * delta.clip(upper=0)
+    
+    # Wilder's Smoothing (TradingView jaisa exact RSI)
+    avg_gain = gain.ewm(alpha=1/period, min_periods=period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1/period, min_periods=period, adjust=False).mean()
+    
+    rs = avg_gain / avg_loss
+    rsi = 100 - (100 / (1 + rs))
+    return rsi
+
+# DataFrame mein column add karein
+df['RSI'] = calculate_rsi(df, rsi_period)
+# Maan lijiye 'ma_signal' aapka purana 3-MA crossover condition (True/False) hai
+
+if rsi_mode == "Disabled (Only 3-MA)":
+    buy_signal = ma_signal
+
+elif rsi_mode == "RSI Filter (MA Crossover + RSI Range)":
+    # MA crossover ho aur RSI overbought na ho (e.g., 40 se 70 ke beech)
+    buy_signal = ma_signal and (rsi_lower <= row['RSI'] <= rsi_upper)
+
+elif rsi_mode == "Standalone RSI (Oversold Cross Up)":
+    # Sirf RSI ke base par entry: Pichli candle oversold (e.g., <30) thi aur ab upar nikli
+    buy_signal = (prev_row['RSI'] < rsi_lower) and (row['RSI'] >= rsi_lower)
+
+elif rsi_mode == "RSI Centerline Cross (Above 50)":
+    # Momentum entry: RSI 50 ke upar cross kare
+    buy_signal = (prev_row['RSI'] <= 50) and (row['RSI'] > 50)
+    if use_rsi_exit and row['RSI'] >= rsi_upper:
+    # Trade close kar dein (RSI Overbought Exit)
