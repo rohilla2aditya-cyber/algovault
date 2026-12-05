@@ -67,50 +67,69 @@ else:
 
 period = st.sidebar.selectbox("Time Period", period_options, index=default_idx)
 
-# --- 2. MOVING AVERAGES SETTINGS ---
-st.sidebar.header("2. 3 Moving Averages Settings")
-ma_type = st.sidebar.radio("Moving Average Type", ["EMA", "SMA"], horizontal=True)
-fast_len = st.sidebar.number_input("Fast MA Period", min_value=2, max_value=100, value=9)
-mid_len = st.sidebar.number_input("3rd / Medium MA Period", min_value=5, max_value=200, value=21)
-slow_len = st.sidebar.number_input("Slow MA Period", min_value=10, max_value=400, value=50)
-entry_mode = st.sidebar.selectbox(
-    "Entry Signal Rule",
+# --- 2. MASTER STRATEGY SELECTION ---
+st.sidebar.header("2. Select Active Strategy")
+active_strategy = st.sidebar.radio(
+    "Choose Mode:",
     [
-        "Fast crosses above Medium (while Medium > Slow)",
-        "Fast crosses above Slow (3rd MA as Trend Filter: Price/Fast > Mid)"
+        "Only 3 Moving Averages",
+        "Only RSI",
+        "Both (3-MA + RSI Combined)"
     ]
 )
 
-# --- 3. RSI STRATEGY SETTINGS ---
-st.sidebar.header("3. RSI Strategy Settings")
-rsi_mode = st.sidebar.selectbox(
-    "RSI Mode",
-    [
-        "Disabled (Only 3-MA)",
-        "RSI Filter (MA Crossover + RSI Range)",
-        "Standalone RSI (Oversold Cross Up)",
-        "RSI Centerline Cross (Above 50)"
-    ]
-)
+use_ma = active_strategy in ["Only 3 Moving Averages", "Both (3-MA + RSI Combined)"]
+use_rsi = active_strategy in ["Only RSI", "Both (3-MA + RSI Combined)"]
 
-if rsi_mode != "Disabled (Only 3-MA)":
+# --- MOVING AVERAGES SETTINGS (Only visible if selected) ---
+if use_ma:
+    st.sidebar.subheader("📈 3 Moving Averages Settings")
+    ma_type = st.sidebar.radio("Moving Average Type", ["EMA", "SMA"], horizontal=True)
+    fast_len = st.sidebar.number_input("Fast MA Period", min_value=2, max_value=100, value=9)
+    mid_len = st.sidebar.number_input("3rd / Medium MA Period", min_value=5, max_value=200, value=21)
+    slow_len = st.sidebar.number_input("Slow MA Period", min_value=10, max_value=400, value=50)
+    entry_mode = st.sidebar.selectbox(
+        "MA Entry Rule",
+        [
+            "Fast crosses above Medium (while Medium > Slow)",
+            "Fast crosses above Slow (3rd MA as Trend Filter: Price/Fast > Mid)"
+        ]
+    )
+else:
+    ma_type, fast_len, mid_len, slow_len, entry_mode = "EMA", 9, 21, 50, ""
+
+# --- RSI STRATEGY SETTINGS (Only visible if selected) ---
+if use_rsi:
+    st.sidebar.subheader("📊 RSI Strategy Settings")
+    if active_strategy == "Only RSI":
+        rsi_rule = st.sidebar.selectbox(
+            "RSI Entry Rule",
+            [
+                "Oversold Cross Up (RSI crosses above Min)",
+                "Centerline Momentum Cross (RSI crosses above 50)"
+            ]
+        )
+    else:
+        rsi_rule = "Filter Range (RSI between Min & Max)"
+        st.sidebar.caption("Filter: MA Crossover will only trigger when RSI is between Min and Max.")
+
     rsi_period = st.sidebar.number_input("RSI Period", min_value=2, max_value=100, value=14)
     col_r1, col_r2 = st.sidebar.columns(2)
     with col_r1:
         rsi_lower = st.number_input("Min / Oversold", min_value=1, max_value=99, value=30)
     with col_r2:
         rsi_upper = st.number_input("Max / Overbought", min_value=1, max_value=99, value=70)
-    use_rsi_exit = st.sidebar.checkbox("Exit when RSI hits Overbought?", value=False)
+    use_rsi_exit = st.sidebar.checkbox("Exit trade when RSI hits Overbought?", value=(active_strategy == "Only RSI"))
 else:
-    rsi_period, rsi_lower, rsi_upper, use_rsi_exit = 14, 30, 70, False
+    rsi_rule, rsi_period, rsi_lower, rsi_upper, use_rsi_exit = "", 14, 30, 70, False
 
-# --- 4. RISK MANAGEMENT ---
-st.sidebar.header("4. Risk Management (SL & TP)")
+# --- 3. RISK MANAGEMENT ---
+st.sidebar.header("3. Risk Management (SL & TP)")
 sl_pct = st.sidebar.number_input("Stop-Loss (%)", min_value=0.1, max_value=50.0, value=2.5, step=0.1) / 100
 tp_pct = st.sidebar.number_input("Take-Profit (%)", min_value=0.2, max_value=100.0, value=5.0, step=0.2) / 100
 
-# --- 5. CAPITAL & COSTS ---
-st.sidebar.header("5. Capital & Costs")
+# --- 4. CAPITAL & COSTS ---
+st.sidebar.header("4. Capital & Costs")
 initial_capital = st.sidebar.number_input("Initial Capital (₹)", min_value=10000, value=100000, step=10000)
 commission = st.sidebar.number_input("Brokerage + Taxes per Trade (%)", min_value=0.0, max_value=2.0, value=0.1, step=0.05) / 100
 
@@ -134,7 +153,7 @@ def calc_rsi(series, period=14):
 
 
 if run_btn:
-    if not (fast_len < mid_len < slow_len):
+    if use_ma and not (fast_len < mid_len < slow_len):
         st.error("❌ Invalid MA order: Fast MA must be less than Medium MA, and Medium MA must be less than Slow MA.")
     else:
         with st.spinner(f"Fetching market data for {ticker} ({interval}, {period})..."):
@@ -147,40 +166,51 @@ if run_btn:
                 df.columns = df.columns.get_level_values(0)
             df = df[["Open", "High", "Low", "Close"]].dropna().copy()
 
-            df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
-            df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
-            df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
-            df["RSI"] = calc_rsi(df["Close"], rsi_period)
+            if use_ma:
+                df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
+                df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
+                df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
+
+            if use_rsi:
+                df["RSI"] = calc_rsi(df["Close"], rsi_period)
+
             df.dropna(inplace=True)
 
             if len(df) < 5:
                 st.error("❌ Not enough candles remaining after indicator calculation. Try increasing the Time Period.")
             else:
-                # 3-MA Conditions
-                if entry_mode.startswith("Fast crosses above Medium"):
-                    df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
-                    df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
+                # 1. Calculate MA Signals if enabled
+                if use_ma:
+                    if entry_mode.startswith("Fast crosses above Medium"):
+                        df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
+                        df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
+                    else:
+                        df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
+                        df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
+
+                    df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
+                    df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
+                    ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
+                    df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
                 else:
-                    df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
-                    df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
+                    ma_entry = pd.Series(True, index=df.index)
+                    df["MA_Exit_Sig"] = False
 
-                df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
-                df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
-                df["Prev_RSI"] = df["RSI"].shift(1)
+                # 2. Calculate RSI Signals if enabled
+                if use_rsi:
+                    df["Prev_RSI"] = df["RSI"].shift(1)
+                    if active_strategy == "Only RSI":
+                        if rsi_rule.startswith("Oversold Cross Up"):
+                            rsi_entry = (df["Prev_RSI"] < rsi_lower) & (df["RSI"] >= rsi_lower)
+                        else:
+                            rsi_entry = (df["Prev_RSI"] <= 50) & (df["RSI"] > 50)
+                    else:
+                        rsi_entry = (df["RSI"] >= rsi_lower) & (df["RSI"] <= rsi_upper)
+                else:
+                    rsi_entry = pd.Series(True, index=df.index)
 
-                # Combined Entry & Exit Signals
-                ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
-
-                if rsi_mode == "Disabled (Only 3-MA)":
-                    df["Final_Entry"] = ma_entry
-                elif rsi_mode == "RSI Filter (MA Crossover + RSI Range)":
-                    df["Final_Entry"] = ma_entry & (df["RSI"] >= rsi_lower) & (df["RSI"] <= rsi_upper)
-                elif rsi_mode == "Standalone RSI (Oversold Cross Up)":
-                    df["Final_Entry"] = (df["Prev_RSI"] < rsi_lower) & (df["RSI"] >= rsi_lower)
-                elif rsi_mode == "RSI Centerline Cross (Above 50)":
-                    df["Final_Entry"] = (df["Prev_RSI"] <= 50) & (df["RSI"] > 50)
-
-                df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
+                # 3. Final Entry Signal
+                df["Final_Entry"] = ma_entry & rsi_entry
 
                 capital = float(initial_capital)
                 shares = 0.0
@@ -199,7 +229,7 @@ if run_btn:
                     high_p = float(row["High"])
                     low_p = float(row["Low"])
                     close_p = float(row["Close"])
-                    rsi_val = float(row["RSI"])
+                    rsi_val = float(row["RSI"]) if use_rsi else 50.0
                     final_entry = bool(row["Final_Entry"])
                     ma_exit_sig = bool(row["MA_Exit_Sig"])
 
@@ -213,10 +243,10 @@ if run_btn:
                         elif high_p >= tp_price:
                             exit_price = max(open_p, tp_price)
                             exit_reason = "Take-Profit Hit"
-                        elif use_rsi_exit and rsi_val >= rsi_upper:
+                        elif use_rsi and use_rsi_exit and rsi_val >= rsi_upper:
                             exit_price = close_p
                             exit_reason = f"RSI Overbought ({rsi_upper}+)"
-                        elif rsi_mode in ["Disabled (Only 3-MA)", "RSI Filter (MA Crossover + RSI Range)"] and ma_exit_sig:
+                        elif use_ma and ma_exit_sig:
                             exit_price = close_p
                             exit_reason = "MA Crossover Exit"
 
@@ -283,7 +313,7 @@ if run_btn:
                     win_rate = 0.0
                     profit_factor = 0.0
 
-                st.subheader(f"📊 Performance Summary: {ticker} ({interval} | 3-{ma_type} + RSI)")
+                st.subheader(f"📊 Performance Summary: {ticker} ({interval} | {active_strategy})")
                 c1, c2, c3, c4, c5, c6 = st.columns(6)
                 c1.metric("Final Capital", f"₹{final_strat:,.0f}", f"{strat_ret:.2f}%")
                 c2.metric("Buy & Hold", f"₹{final_mkt:,.0f}", f"{mkt_ret:.2f}%")
@@ -300,31 +330,37 @@ if run_btn:
                 fig_eq.update_layout(template=plotly_template, xaxis_title="Date / Time", yaxis_title="Portfolio (₹)", hovermode="x unified", height=360)
                 st.plotly_chart(fig_eq, use_container_width=True)
 
-                # --- PRICE + 3 MAs + RSI SUBPLOT ---
-                st.subheader(f"🕯️ Price, 3 {ma_type}s & RSI ({rsi_period})")
+                # --- DYNAMIC PRICE & INDICATOR CHART ---
+                st.subheader(f"🕯️ Chart & Signals ({active_strategy})")
                 entries_df = df[df["Final_Entry"]]
 
-                fig_p = make_subplots(
-                    rows=2, cols=1,
-                    shared_xaxes=True,
-                    vertical_spacing=0.06,
-                    row_heights=[0.72, 0.28]
-                )
+                if use_rsi:
+                    fig_p = make_subplots(
+                        rows=2, cols=1,
+                        shared_xaxes=True,
+                        vertical_spacing=0.06,
+                        row_heights=[0.72, 0.28]
+                    )
+                else:
+                    fig_p = make_subplots(rows=1, cols=1)
 
                 fig_p.add_trace(go.Scatter(x=df.index, y=df["Close"], mode="lines", name="Close", line=dict(color="gray", width=1.2)), row=1, col=1)
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], mode="lines", name=f"Fast {fast_len} {ma_type}", line=dict(color="#FF9900", width=1.6)), row=1, col=1)
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Mid_MA"], mode="lines", name=f"3rd {mid_len} {ma_type}", line=dict(color="#AB63FA", width=1.6)), row=1, col=1)
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], mode="lines", name=f"Slow {slow_len} {ma_type}", line=dict(color="#19D3F3", width=1.6)), row=1, col=1)
+
+                if use_ma:
+                    fig_p.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], mode="lines", name=f"Fast {fast_len} {ma_type}", line=dict(color="#FF9900", width=1.6)), row=1, col=1)
+                    fig_p.add_trace(go.Scatter(x=df.index, y=df["Mid_MA"], mode="lines", name=f"3rd {mid_len} {ma_type}", line=dict(color="#AB63FA", width=1.6)), row=1, col=1)
+                    fig_p.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], mode="lines", name=f"Slow {slow_len} {ma_type}", line=dict(color="#19D3F3", width=1.6)), row=1, col=1)
+
                 fig_p.add_trace(go.Scatter(x=entries_df.index, y=entries_df["Close"], mode="markers", name="Buy Signal", marker=dict(symbol="triangle-up", size=10, color="#00CC96")), row=1, col=1)
-
-                # RSI Subplot
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["RSI"], mode="lines", name=f"RSI ({rsi_period})", line=dict(color="#FFA15A", width=1.5)), row=2, col=1)
-                fig_p.add_hline(y=rsi_upper, line_dash="dash", line_color="#EF553B", row=2, col=1)
-                fig_p.add_hline(y=rsi_lower, line_dash="dash", line_color="#00CC96", row=2, col=1)
-
                 fig_p.update_yaxes(title_text="Price (₹)", row=1, col=1)
-                fig_p.update_yaxes(title_text="RSI", range=[0, 100], row=2, col=1)
-                fig_p.update_layout(template=plotly_template, hovermode="x unified", height=560)
+
+                if use_rsi:
+                    fig_p.add_trace(go.Scatter(x=df.index, y=df["RSI"], mode="lines", name=f"RSI ({rsi_period})", line=dict(color="#FFA15A", width=1.5)), row=2, col=1)
+                    fig_p.add_hline(y=rsi_upper, line_dash="dash", line_color="#EF553B", row=2, col=1)
+                    fig_p.add_hline(y=rsi_lower, line_dash="dash", line_color="#00CC96", row=2, col=1)
+                    fig_p.update_yaxes(title_text="RSI", range=[0, 100], row=2, col=1)
+
+                fig_p.update_layout(template=plotly_template, hovermode="x unified", height=560 if use_rsi else 420)
                 st.plotly_chart(fig_p, use_container_width=True)
 
                 # --- TRADE LOG ---
