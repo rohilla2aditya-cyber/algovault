@@ -3,6 +3,7 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 st.set_page_config(page_title="AlgoVault", page_icon="⚡", layout="wide")
 
@@ -31,40 +32,14 @@ else:
 
 st.markdown(f"""
 <style>
-    .stApp {{
-        background-color: {bg_color};
-        color: {text_color};
-    }}
-    [data-testid="stSidebar"] {{
-        background-color: {sidebar_bg};
-    }}
-    [data-testid="stSidebar"] * {{
-        color: {text_color};
-    }}
-    .stMarkdown, .stText, h1, h2, h3, h4, p, label {{
-        color: {text_color} !important;
-    }}
-    [data-testid="stMetric"] {{
-        background-color: {card_bg};
-        padding: 12px 14px;
-        border-radius: 10px;
-        border: 1px solid rgba(148, 163, 184, 0.2);
-    }}
-    input, select, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] > div {{
-        background-color: {card_bg} !important;
-        color: {text_color} !important;
-    }}
-    [data-testid="stNumberInput"] button,
-    [data-testid="stNumberInputStepDown"],
-    [data-testid="stNumberInputStepUp"] {{
-        background-color: {card_bg} !important;
-        color: {text_color} !important;
-        border: 1px solid rgba(148, 163, 184, 0.25) !important;
-    }}
-    [data-testid="stNumberInput"] button svg {{
-        fill: {text_color} !important;
-        color: {text_color} !important;
-    }}
+.stApp {{background-color: {bg_color}; color: {text_color}; }}
+[data-testid="stSidebar"] {{background-color: {sidebar_bg}; }}
+[data-testid="stSidebar"] * {{color: {text_color}; }}
+.stMarkdown, .stText, h1, h2, h3, h4, p, label {{color: {text_color} !important; }}
+[data-testid="stMetric"] {{background-color: {card_bg}; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(148, 163, 184, 0.2); }}
+input, select, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] > div {{background-color: {card_bg} !important; color: {text_color} !important; }}
+[data-testid="stNumberInput"] button, [data-testid="stNumberInputStepDown"], [data-testid="stNumberInputStepUp"] {{background-color: {card_bg} !important; color: {text_color} !important; border: 1px solid rgba(148, 163, 184, 0.25) !important; }}
+[data-testid="stNumberInput"] button svg {{fill: {text_color} !important; color: {text_color} !important; }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -75,6 +50,7 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
+# --- 1. MARKET & DATA SETTINGS ---
 st.sidebar.header("1. Market & Data Settings")
 ticker = st.sidebar.text_input("Stock Ticker (add .NS for NSE stocks)", value="RELIANCE.NS").strip().upper()
 interval = st.sidebar.selectbox("Timeframe", ["5m", "15m", "1d", "1wk", "1mo"], index=2)
@@ -91,12 +67,12 @@ else:
 
 period = st.sidebar.selectbox("Time Period", period_options, index=default_idx)
 
+# --- 2. MOVING AVERAGES SETTINGS ---
 st.sidebar.header("2. 3 Moving Averages Settings")
 ma_type = st.sidebar.radio("Moving Average Type", ["EMA", "SMA"], horizontal=True)
 fast_len = st.sidebar.number_input("Fast MA Period", min_value=2, max_value=100, value=9)
 mid_len = st.sidebar.number_input("3rd / Medium MA Period", min_value=5, max_value=200, value=21)
 slow_len = st.sidebar.number_input("Slow MA Period", min_value=10, max_value=400, value=50)
-
 entry_mode = st.sidebar.selectbox(
     "Entry Signal Rule",
     [
@@ -105,11 +81,36 @@ entry_mode = st.sidebar.selectbox(
     ]
 )
 
-st.sidebar.header("3. Risk Management (SL & TP)")
+# --- 3. RSI STRATEGY SETTINGS ---
+st.sidebar.header("3. RSI Strategy Settings")
+rsi_mode = st.sidebar.selectbox(
+    "RSI Mode",
+    [
+        "Disabled (Only 3-MA)",
+        "RSI Filter (MA Crossover + RSI Range)",
+        "Standalone RSI (Oversold Cross Up)",
+        "RSI Centerline Cross (Above 50)"
+    ]
+)
+
+if rsi_mode != "Disabled (Only 3-MA)":
+    rsi_period = st.sidebar.number_input("RSI Period", min_value=2, max_value=100, value=14)
+    col_r1, col_r2 = st.sidebar.columns(2)
+    with col_r1:
+        rsi_lower = st.number_input("Min / Oversold", min_value=1, max_value=99, value=30)
+    with col_r2:
+        rsi_upper = st.number_input("Max / Overbought", min_value=1, max_value=99, value=70)
+    use_rsi_exit = st.sidebar.checkbox("Exit when RSI hits Overbought?", value=False)
+else:
+    rsi_period, rsi_lower, rsi_upper, use_rsi_exit = 14, 30, 70, False
+
+# --- 4. RISK MANAGEMENT ---
+st.sidebar.header("4. Risk Management (SL & TP)")
 sl_pct = st.sidebar.number_input("Stop-Loss (%)", min_value=0.1, max_value=50.0, value=2.5, step=0.1) / 100
 tp_pct = st.sidebar.number_input("Take-Profit (%)", min_value=0.2, max_value=100.0, value=5.0, step=0.2) / 100
 
-st.sidebar.header("4. Capital & Costs")
+# --- 5. CAPITAL & COSTS ---
+st.sidebar.header("5. Capital & Costs")
 initial_capital = st.sidebar.number_input("Initial Capital (₹)", min_value=10000, value=100000, step=10000)
 commission = st.sidebar.number_input("Brokerage + Taxes per Trade (%)", min_value=0.0, max_value=2.0, value=0.1, step=0.05) / 100
 
@@ -120,6 +121,16 @@ def calc_ma(series, length, kind):
     if kind == "EMA":
         return series.ewm(span=length, adjust=False).mean()
     return series.rolling(window=length).mean()
+
+
+def calc_rsi(series, period=14):
+    delta = series.diff()
+    gain = delta.clip(lower=0)
+    loss = -1 * delta.clip(upper=0)
+    avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
 
 
 if run_btn:
@@ -134,16 +145,18 @@ if run_btn:
         else:
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
-
             df = df[["Open", "High", "Low", "Close"]].dropna().copy()
+
             df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
             df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
             df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
+            df["RSI"] = calc_rsi(df["Close"], rsi_period)
             df.dropna(inplace=True)
 
             if len(df) < 5:
-                st.error("❌ Not enough candles remaining after MA calculation. Try increasing the Time Period.")
+                st.error("❌ Not enough candles remaining after indicator calculation. Try increasing the Time Period.")
             else:
+                # 3-MA Conditions
                 if entry_mode.startswith("Fast crosses above Medium"):
                     df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
                     df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
@@ -153,6 +166,21 @@ if run_btn:
 
                 df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
                 df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
+                df["Prev_RSI"] = df["RSI"].shift(1)
+
+                # Combined Entry & Exit Signals
+                ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
+
+                if rsi_mode == "Disabled (Only 3-MA)":
+                    df["Final_Entry"] = ma_entry
+                elif rsi_mode == "RSI Filter (MA Crossover + RSI Range)":
+                    df["Final_Entry"] = ma_entry & (df["RSI"] >= rsi_lower) & (df["RSI"] <= rsi_upper)
+                elif rsi_mode == "Standalone RSI (Oversold Cross Up)":
+                    df["Final_Entry"] = (df["Prev_RSI"] < rsi_lower) & (df["RSI"] >= rsi_lower)
+                elif rsi_mode == "RSI Centerline Cross (Above 50)":
+                    df["Final_Entry"] = (df["Prev_RSI"] <= 50) & (df["RSI"] > 50)
+
+                df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
 
                 capital = float(initial_capital)
                 shares = 0.0
@@ -161,7 +189,6 @@ if run_btn:
                 entry_date = None
                 sl_price = 0.0
                 tp_price = 0.0
-
                 equity_curve = []
                 trades_log = []
 
@@ -172,10 +199,9 @@ if run_btn:
                     high_p = float(row["High"])
                     low_p = float(row["Low"])
                     close_p = float(row["Close"])
-                    bull_cond = bool(row["Bull_Cond"])
-                    prev_bull = bool(row["Prev_Bull"])
-                    bear_exit = bool(row["Bear_Exit"])
-                    prev_bear_exit = bool(row["Prev_Bear_Exit"])
+                    rsi_val = float(row["RSI"])
+                    final_entry = bool(row["Final_Entry"])
+                    ma_exit_sig = bool(row["MA_Exit_Sig"])
 
                     if in_position:
                         exit_price = None
@@ -187,7 +213,10 @@ if run_btn:
                         elif high_p >= tp_price:
                             exit_price = max(open_p, tp_price)
                             exit_reason = "Take-Profit Hit"
-                        elif bear_exit and (not prev_bear_exit):
+                        elif use_rsi_exit and rsi_val >= rsi_upper:
+                            exit_price = close_p
+                            exit_reason = f"RSI Overbought ({rsi_upper}+)"
+                        elif rsi_mode in ["Disabled (Only 3-MA)", "RSI Filter (MA Crossover + RSI Range)"] and ma_exit_sig:
                             exit_price = close_p
                             exit_reason = "MA Crossover Exit"
 
@@ -197,7 +226,6 @@ if run_btn:
                             capital = gross_val - exit_fee
                             pnl_rs = (exit_price - entry_price) * shares - exit_fee
                             pnl_pct = ((exit_price - entry_price) / entry_price) * 100
-
                             trades_log.append({
                                 "Entry Time": str(entry_date),
                                 "Entry Price (₹)": round(entry_price, 2),
@@ -207,11 +235,10 @@ if run_btn:
                                 "Net PnL (₹)": round(pnl_rs, 2),
                                 "Return (%)": round(pnl_pct, 2)
                             })
-
                             shares = 0.0
                             in_position = False
 
-                    if (not in_position) and bull_cond and (not prev_bull):
+                    if (not in_position) and final_entry:
                         entry_price = close_p
                         entry_date = dt
                         entry_fee = capital * commission
@@ -227,7 +254,7 @@ if run_btn:
 
                 df["Strategy_Equity"] = equity_curve
                 first_close = float(df["Close"].iloc[0])
-                df["Market_Equity"] = initial_capital * (df["Close" ] / first_close)
+                df["Market_Equity"] = initial_capital * (df["Close"] / first_close)
 
                 final_strat = float(df["Strategy_Equity"].iloc[-1])
                 final_mkt = float(df["Market_Equity"].iloc[-1])
@@ -256,7 +283,7 @@ if run_btn:
                     win_rate = 0.0
                     profit_factor = 0.0
 
-                st.subheader(f"📊 Performance Summary: {ticker} ({interval} | 3-{ma_type})")
+                st.subheader(f"📊 Performance Summary: {ticker} ({interval} | 3-{ma_type} + RSI)")
                 c1, c2, c3, c4, c5, c6 = st.columns(6)
                 c1.metric("Final Capital", f"₹{final_strat:,.0f}", f"{strat_ret:.2f}%")
                 c2.metric("Buy & Hold", f"₹{final_mkt:,.0f}", f"{mkt_ret:.2f}%")
@@ -268,32 +295,36 @@ if run_btn:
                 # --- EQUITY CURVE ---
                 st.subheader("💰 Equity Curve: Strategy vs Buy & Hold")
                 fig_eq = go.Figure()
-                fig_eq.add_trace(go.Scatter(
-                    x=df.index, y=df["Strategy_Equity"],
-                    mode="lines", name=f"3-{ma_type} Strategy",
-                    line=dict(color="#00CC96", width=2.5)
-                ))
-                fig_eq.add_trace(go.Scatter(
-                    x=df.index, y=df["Market_Equity"],
-                    mode="lines", name="Buy & Hold",
-                    line=dict(color="#636EFA", width=1.5, dash="dash")
-                ))
-                fig_eq.update_layout(template=plotly_template, xaxis_title="Date / Time", yaxis_title="Portfolio (₹)", hovermode="x unified", height=380)
+                fig_eq.add_trace(go.Scatter(x=df.index, y=df["Strategy_Equity"], mode="lines", name="Strategy Equity", line=dict(color="#00CC96", width=2.5)))
+                fig_eq.add_trace(go.Scatter(x=df.index, y=df["Market_Equity"], mode="lines", name="Buy & Hold", line=dict(color="#636EFA", width=1.5, dash="dash")))
+                fig_eq.update_layout(template=plotly_template, xaxis_title="Date / Time", yaxis_title="Portfolio (₹)", hovermode="x unified", height=360)
                 st.plotly_chart(fig_eq, use_container_width=True)
 
-                # --- PRICE + 3 MAs CHART ---
-                st.subheader(f"🕯️ Price & 3 {ma_type}s ({fast_len}, {mid_len}, {slow_len})")
-                entries_df = df[df["Bull_Cond"] & (~df["Prev_Bull"])]
-                exits_df = df[df["Bear_Exit"] & (~df["Prev_Bear_Exit"])]
+                # --- PRICE + 3 MAs + RSI SUBPLOT ---
+                st.subheader(f"🕯️ Price, 3 {ma_type}s & RSI ({rsi_period})")
+                entries_df = df[df["Final_Entry"]]
 
-                fig_p = go.Figure()
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Close"], mode="lines", name="Close", line=dict(color="gray", width=1.2)))
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], mode="lines", name=f"Fast {fast_len} {ma_type}", line=dict(color="#FF9900", width=1.6)))
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Mid_MA"], mode="lines", name=f"3rd {mid_len} {ma_type}", line=dict(color="#AB63FA", width=1.6)))
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], mode="lines", name=f"Slow {slow_len} {ma_type}", line=dict(color="#19D3F3", width=1.6)))
-                fig_p.add_trace(go.Scatter(x=entries_df.index, y=entries_df["Close"], mode="markers", name="Entry Signal", marker=dict(symbol="triangle-up", size=10, color="#00CC96")))
-                fig_p.add_trace(go.Scatter(x=exits_df.index, y=exits_df["Close"], mode="markers", name="MA Exit Signal", marker=dict(symbol="triangle-down", size=10, color="#EF553B")))
-                fig_p.update_layout(template=plotly_template, xaxis_title="Date / Time", yaxis_title="Price (₹)", hovermode="x unified", height=440)
+                fig_p = make_subplots(
+                    rows=2, cols=1,
+                    shared_xaxes=True,
+                    vertical_spacing=0.06,
+                    row_heights=[0.72, 0.28]
+                )
+
+                fig_p.add_trace(go.Scatter(x=df.index, y=df["Close"], mode="lines", name="Close", line=dict(color="gray", width=1.2)), row=1, col=1)
+                fig_p.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], mode="lines", name=f"Fast {fast_len} {ma_type}", line=dict(color="#FF9900", width=1.6)), row=1, col=1)
+                fig_p.add_trace(go.Scatter(x=df.index, y=df["Mid_MA"], mode="lines", name=f"3rd {mid_len} {ma_type}", line=dict(color="#AB63FA", width=1.6)), row=1, col=1)
+                fig_p.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], mode="lines", name=f"Slow {slow_len} {ma_type}", line=dict(color="#19D3F3", width=1.6)), row=1, col=1)
+                fig_p.add_trace(go.Scatter(x=entries_df.index, y=entries_df["Close"], mode="markers", name="Buy Signal", marker=dict(symbol="triangle-up", size=10, color="#00CC96")), row=1, col=1)
+
+                # RSI Subplot
+                fig_p.add_trace(go.Scatter(x=df.index, y=df["RSI"], mode="lines", name=f"RSI ({rsi_period})", line=dict(color="#FFA15A", width=1.5)), row=2, col=1)
+                fig_p.add_hline(y=rsi_upper, line_dash="dash", line_color="#EF553B", row=2, col=1)
+                fig_p.add_hline(y=rsi_lower, line_dash="dash", line_color="#00CC96", row=2, col=1)
+
+                fig_p.update_yaxes(title_text="Price (₹)", row=1, col=1)
+                fig_p.update_yaxes(title_text="RSI", range=[0, 100], row=2, col=1)
+                fig_p.update_layout(template=plotly_template, hovermode="x unified", height=560)
                 st.plotly_chart(fig_p, use_container_width=True)
 
                 # --- TRADE LOG ---
@@ -306,59 +337,5 @@ if run_btn:
                             file_name=f"{ticker}_{interval}_backtest_trades.csv",
                             mime="text/csv"
                         )
-st.sidebar.markdown("## 📊 RSI Strategy Settings")
-rsi_mode = st.sidebar.selectbox(
-    "RSI Strategy Mode",
-    [
-        "Disabled (Only 3-MA)",
-        "RSI Filter (MA Crossover + RSI Range)",
-        "Standalone RSI (Oversold Cross Up)",
-        "RSI Centerline Cross (Above 50)"
-    ]
-)
-
-if rsi_mode != "Disabled (Only 3-MA)":
-    rsi_period = st.sidebar.number_input("RSI Period", min_value=2, max_value=100, value=14)
-    
-    col1, col2 = st.sidebar.columns(2)
-    with col1:
-        rsi_lower = st.number_input("Oversold / Min RSI", min_value=1, max_value=99, value=30)
-    with col2:
-        rsi_upper = st.number_input("Overbought / Max RSI", min_value=1, max_value=99, value=70)
-        
-    use_rsi_exit = st.sidebar.checkbox("Exit trade when RSI hits Overbought?", value=False)
-else:
-    rsi_period, rsi_lower, rsi_upper, use_rsi_exit = 14, 30, 70, False
-    def calculate_rsi(data, period=14):
-    delta = data['Close'].diff()
-    gain = delta.clip(lower=0)
-    loss = -1 * delta.clip(upper=0)
-    
-    # Wilder's Smoothing (TradingView jaisa exact RSI)
-    avg_gain = gain.ewm(alpha=1/period, min_periods=period, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1/period, min_periods=period, adjust=False).mean()
-    
-    rs = avg_gain / avg_loss
-    rsi = 100 - (100 / (1 + rs))
-    return rsi
-
-# DataFrame mein column add karein
-df['RSI'] = calculate_rsi(df, rsi_period)
-# Maan lijiye 'ma_signal' aapka purana 3-MA crossover condition (True/False) hai
-
-if rsi_mode == "Disabled (Only 3-MA)":
-    buy_signal = ma_signal
-
-elif rsi_mode == "RSI Filter (MA Crossover + RSI Range)":
-    # MA crossover ho aur RSI overbought na ho (e.g., 40 se 70 ke beech)
-    buy_signal = ma_signal and (rsi_lower <= row['RSI'] <= rsi_upper)
-
-elif rsi_mode == "Standalone RSI (Oversold Cross Up)":
-    # Sirf RSI ke base par entry: Pichli candle oversold (e.g., <30) thi aur ab upar nikli
-    buy_signal = (prev_row['RSI'] < rsi_lower) and (row['RSI'] >= rsi_lower)
-
-elif rsi_mode == "RSI Centerline Cross (Above 50)":
-    # Momentum entry: RSI 50 ke upar cross kare
-    buy_signal = (prev_row['RSI'] <= 50) and (row['RSI'] > 50)
-    if use_rsi_exit and row['RSI'] >= rsi_upper:
-    # Trade close kar dein (RSI Overbought Exit)
+                    else:
+                        st.info("No trades were triggered with the current strategy settings.")
