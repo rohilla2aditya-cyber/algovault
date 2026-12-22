@@ -7,6 +7,13 @@ from plotly.subplots import make_subplots
 
 st.set_page_config(page_title="AlgoVault", page_icon="⚡", layout="wide")
 
+if "scanner_df" not in st.session_state:
+    st.session_state.scanner_df = None
+if "scanner_errors" not in st.session_state:
+    st.session_state.scanner_errors = []
+if "scanner_meta" not in st.session_state:
+    st.session_state.scanner_meta = ""
+
 # --- THEME TOGGLE ---
 st.sidebar.header("🎨 Appearance")
 dark_mode = st.sidebar.toggle("🌙 Dark Mode", value=True)
@@ -97,10 +104,12 @@ if use_ma:
         ]
     )
     if entry_mode.startswith("200 EMA Pullback"):
+        default_away = 3.0 if interval in ["1d", "1wk", "1mo"] else 0.5
+        default_near = 1.0 if interval in ["1d", "1wk", "1mo"] else 0.2
         pb_c1, pb_c2 = st.sidebar.columns(2)
-        pb_away_pct = pb_c1.number_input("Away %", min_value=0.1, max_value=25.0, value=0.5, step=0.1) / 100
-        pb_near_pct = pb_c2.number_input("Near %", min_value=0.05, max_value=10.0, value=0.2, step=0.05) / 100
-        pb_lookback = st.sidebar.number_input("Lookback Candles", min_value=3, max_value=50, value=12)
+        pb_away_pct = pb_c1.number_input("Away %", min_value=0.1, max_value=25.0, value=default_away, step=0.1) / 100
+        pb_near_pct = pb_c2.number_input("Near %", min_value=0.05, max_value=10.0, value=default_near, step=0.05) / 100
+        pb_lookback = st.sidebar.number_input("Lookback Candles", min_value=3, max_value=50, value=15 if interval == "1d" else 12)
     else:
         pb_away_pct, pb_near_pct, pb_lookback = 0.005, 0.002, 12
 else:
@@ -160,14 +169,20 @@ def calc_rsi(series, period=14):
     return 100 - (100 / (1 + rs))
 
 
-def run_strategy_engine(sym):
-    df = yf.download(sym, period=period, interval=interval, progress=False)
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_hist_data(sym, per, inter):
+    df = yf.download(sym, period=per, interval=inter, progress=False, threads=False)
     if df is None or df.empty:
-        return None, "No data found"
-
+        return pd.DataFrame()
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    df = df[["Open", "High", "Low", "Close"]].dropna().copy()
+    return df[["Open", "High", "Low", "Close"]].dropna().copy()
+
+
+def run_strategy_engine(sym):
+    df = fetch_hist_data(sym, period, interval)
+    if df.empty:
+        return None, "No data found"
 
     if use_ma:
         df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
@@ -351,138 +366,3 @@ tab_single, tab_scanner = st.tabs([
 
 # --- TAB 1: SINGLE STOCK BACKTEST ---
 with tab_single:
-    run_btn = st.button(f"🚀 Run Single Backtest ({ticker})", type="primary")
-
-    if run_btn:
-        is_pullback = use_ma and entry_mode.startswith("200 EMA Pullback")
-        if use_ma and (not is_pullback) and not (fast_len < mid_len < slow_len):
-            st.error("❌ Invalid MA order: Fast MA must be less than Medium MA, and Medium MA must be less than Slow MA.")
-        else:
-            with st.spinner(f"Backtesting {ticker} ({interval}, {period})..."):
-                res, err = run_strategy_engine(ticker)
-
-            if err:
-                st.error(f"❌ {err}! Please check ticker symbol, timeframe, or period.")
-            else:
-                df = res["df"]
-                trades_df = res["trades_df"]
-
-                st.subheader(f"📊 Performance Summary: {ticker} ({interval} | {active_strategy})")
-                c1, c2, c3, c4, c5, c6 = st.columns(6)
-                c1.metric("Final Capital", f"₹{res['final_strat']:,.0f}", f"{res['strat_ret']:.2f}%")
-                c2.metric("Buy & Hold", f"₹{res['final_mkt']:,.0f}", f"{res['mkt_ret']:.2f}%")
-                c3.metric("Max Drawdown", f"{res['max_dd']:.2f}%")
-                c4.metric("Win Rate", f"{res['win_rate']:.1f}%")
-                c5.metric("Profit Factor", "∞" if np.isinf(res["profit_factor"]) else f"{res['profit_factor']:.2f}")
-                c6.metric("Sharpe Ratio", f"{res['sharpe']:.2f}")
-
-                # Equity Curve
-                st.subheader("💰 Equity Curve: Strategy vs Buy & Hold")
-                fig_eq = go.Figure()
-                fig_eq.add_trace(go.Scatter(x=df.index, y=df["Strategy_Equity"], mode="lines", name="Strategy Equity", line=dict(color="#00CC96", width=2.5)))
-                fig_eq.add_trace(go.Scatter(x=df.index, y=df["Market_Equity"], mode="lines", name="Buy & Hold", line=dict(color="#636EFA", width=1.5, dash="dash")))
-                fig_eq.update_layout(template=plotly_template, xaxis_title="Date / Time", yaxis_title="Portfolio (₹)", hovermode="x unified", height=360)
-                st.plotly_chart(fig_eq, use_container_width=True)
-
-                # Price & Indicator Chart
-                st.subheader(f"🕯️ Chart & Signals ({active_strategy})")
-                entries_df = df[df["Final_Entry"]]
-
-                if use_rsi:
-                    fig_p = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.72, 0.28])
-                else:
-                    fig_p = make_subplots(rows=1, cols=1)
-
-                fig_p.add_trace(go.Scatter(x=df.index, y=df["Close"], mode="lines", name="Close", line=dict(color="gray", width=1.2)), row=1, col=1)
-
-                if use_ma:
-                    fig_p.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], mode="lines", name=f"Fast {fast_len} {ma_type}", line=dict(color="#FF9900", width=1.6)), row=1, col=1)
-                    fig_p.add_trace(go.Scatter(x=df.index, y=df["Mid_MA"], mode="lines", name=f"3rd {mid_len} {ma_type}", line=dict(color="#AB63FA", width=1.6)), row=1, col=1)
-                    fig_p.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], mode="lines", name=f"Slow {slow_len} {ma_type}", line=dict(color="#19D3F3", width=1.6)), row=1, col=1)
-                    fig_p.add_trace(go.Scatter(x=df.index, y=df["EMA_200"], mode="lines", name="EMA_200", line=dict(color="#F59E0B", width=2.0, dash="dot")), row=1, col=1)
-
-                fig_p.add_trace(go.Scatter(x=entries_df.index, y=entries_df["Close"], mode="markers", name="Buy Signal", marker=dict(symbol="triangle-up", size=10, color="#00CC96")), row=1, col=1)
-                fig_p.update_yaxes(title_text="Price (₹)", row=1, col=1)
-
-                if use_rsi:
-                    fig_p.add_trace(go.Scatter(x=df.index, y=df["RSI"], mode="lines", name=f"RSI ({rsi_period})", line=dict(color="#FFA15A", width=1.5)), row=2, col=1)
-                    fig_p.add_hline(y=rsi_upper, line_dash="dash", line_color="#EF553B", row=2, col=1)
-                    fig_p.add_hline(y=rsi_lower, line_dash="dash", line_color="#00CC96", row=2, col=1)
-                    fig_p.update_yaxes(title_text="RSI", range=[0, 100], row=2, col=1)
-
-                fig_p.update_layout(template=plotly_template, hovermode="x unified", height=560 if use_rsi else 420)
-                st.plotly_chart(fig_p, use_container_width=True)
-
-                # Trade Log
-                with st.expander("📋 Completed Trades Log & CSV Download"):
-                    if not trades_df.empty:
-                        st.dataframe(trades_df.tail(30), use_container_width=True)
-                        st.download_button(
-                            label="⬇️ Download Full Trade Log (CSV)",
-                            data=trades_df.to_csv(index=False).encode("utf-8"),
-                            file_name=f"{ticker}_{interval}_backtest_trades.csv",
-                            mime="text/csv"
-                        )
-                    else:
-                        st.info("No trades were triggered with the current strategy settings.")
-
-# --- TAB 2: MULTI-STOCK SCANNER (RIGHT SIDE) ---
-with tab_scanner:
-    st.subheader("🔍 Multi-Stock Watchlist Comparison")
-    st.caption(f"Current Active Strategy: **{active_strategy}** | Timeframe: **{interval}** | Period: **{period}** | SL: **{sl_pct*100:.1f}%** | TP: **{tp_pct*100:.1f}%**")
-
-    watchlist_input = st.text_area(
-        "Enter Stock Tickers (comma-separated, add .NS for NSE):",
-        value="RELIANCE.NS, HDFCBANK.NS, TCS.NS, INFY.NS, ICICIBANK.NS, SBIN.NS, ADANIPORTS.NS, TATAMOTORS.NS",
-        height=80
-    )
-
-    scan_btn = st.button("⚡ Scan & Compare All Stocks", type="primary")
-
-    if scan_btn:
-        is_pullback = use_ma and entry_mode.startswith("200 EMA Pullback")
-        if use_ma and (not is_pullback) and not (fast_len < mid_len < slow_len):
-            st.error("❌ Invalid MA order in sidebar: Fast MA < Medium MA < Slow MA hona chahiye.")
-        else:
-            symbols = [s.strip().upper() for s in watchlist_input.split(",") if s.strip()]
-            if not symbols:
-                st.warning("⚠️please add at least one stock ticker.")
-            else:
-                scan_rows = []
-                progress_bar = st.progress(0)
-                status_text = st.empty()
-
-                for idx, sym in enumerate(symbols):
-                    status_text.text(f"Scanning {sym} ({idx+1}/{len(symbols)})...")
-                    res, err = run_strategy_engine(sym)
-                    if res:
-                        pf_display = 999.0 if np.isinf(res["profit_factor"]) else round(res["profit_factor"], 2)
-                        scan_rows.append({
-                            "Stock": sym,
-                            "Final Capital (₹)": round(res["final_strat"], 0),
-                            "Strategy Return (%)": round(res["strat_ret"], 2),
-                            "Buy & Hold (%)": round(res["mkt_ret"], 2),
-                            "Alpha vs Market (%)": round(res["strat_ret"] - res["mkt_ret"], 2),
-                            "Total Trades": res["total_trades"],
-                            "Win Rate (%)": round(res["win_rate"], 1),
-                            "Max Drawdown (%)": round(res["max_dd"], 2),
-                            "Profit Factor": pf_display,
-                            "Sharpe Ratio": round(res["sharpe"], 2)
-                        })
-                    else:
-                        scan_rows.append({
-                            "Stock": sym,
-                            "Final Capital (₹)": 0,
-                            "Strategy Return (%)": 0.0,
-                            "Buy & Hold (%)": 0.0,
-                            "Alpha vs Market (%)": 0.0,
-                            "Total Trades": 0,
-                            "Win Rate (%)": 0.0,
-                            "Max Drawdown (%)": 0.0,
-                            "Profit Factor": 0.0,
-                            "Sharpe Ratio": 0.0
-                        })
-                    progress_bar.progress((idx + 1) / len(symbols))
-
-                status_text.empty()
-                progress_bar.empty()
