@@ -92,11 +92,20 @@ if use_ma:
         "MA Entry Rule",
         [
             "Fast crosses above Medium (while Medium > Slow)",
-            "Fast crosses above Slow (3rd MA as Trend Filter: Price/Fast > Mid)"
+            "Fast crosses above Slow (3rd MA as Trend Filter: Price/Fast > Mid)",
+            "200 EMA Pullback (Away -> Bounce)"
         ]
     )
+    if entry_mode.startswith("200 EMA Pullback"):
+        pb_c1, pb_c2 = st.sidebar.columns(2)
+        pb_away_pct = pb_c1.number_input("Away %", min_value=0.1, max_value=25.0, value=0.5, step=0.1) / 100
+        pb_near_pct = pb_c2.number_input("Near %", min_value=0.05, max_value=10.0, value=0.2, step=0.05) / 100
+        pb_lookback = st.sidebar.number_input("Lookback Candles", min_value=3, max_value=50, value=12)
+    else:
+        pb_away_pct, pb_near_pct, pb_lookback = 0.005, 0.002, 12
 else:
     ma_type, fast_len, mid_len, slow_len, entry_mode = "EMA", 9, 21, 50, ""
+    pb_away_pct, pb_near_pct, pb_lookback = 0.005, 0.002, 12
 
 # --- RSI STRATEGY SETTINGS ---
 if use_rsi:
@@ -164,6 +173,7 @@ def run_strategy_engine(sym):
         df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
         df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
         df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
+        df["EMA_200"] = df["Close"].ewm(span=200, adjust=False).mean()
 
     if use_rsi:
         df["RSI"] = calc_rsi(df["Close"], rsi_period)
@@ -174,17 +184,27 @@ def run_strategy_engine(sym):
 
     # 1. MA Signals
     if use_ma:
-        if entry_mode.startswith("Fast crosses above Medium"):
+        if entry_mode.startswith("200 EMA Pullback"):
+            was_far_above = ((df["High"] - df["EMA_200"]) / df["EMA_200"]).rolling(int(pb_lookback)).max().shift(1) > pb_away_pct
+            near_200 = (df["Close"] - df["EMA_200"]).abs() / df["EMA_200"] <= pb_near_pct
+            bounce_candle = (df["Close"] >= df["EMA_200"]) & (df["Close"] > df["Open"])
+
+            ma_entry = (was_far_above & near_200 & bounce_candle).fillna(False)
+            df["MA_Exit_Sig"] = (df["Close"] < df["EMA_200"]).shift(1).fillna(False) & (df["Close"] < df["EMA_200"])
+        elif entry_mode.startswith("Fast crosses above Medium"):
             df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
             df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
+            df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
+            df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
+            ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
+            df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
         else:
             df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
             df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
-
-        df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
-        df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
-        ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
-        df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
+            df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
+            df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
+            ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
+            df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
     else:
         ma_entry = pd.Series(True, index=df.index)
         df["MA_Exit_Sig"] = False
@@ -240,7 +260,7 @@ def run_strategy_engine(sym):
                 exit_reason = f"RSI Overbought ({rsi_upper}+)"
             elif use_ma and ma_exit_sig:
                 exit_price = close_p
-                exit_reason = "MA Crossover Exit"
+                exit_reason = "200 EMA Breakdown Exit" if entry_mode.startswith("200 EMA Pullback") else "MA Crossover Exit"
 
             if exit_price is not None:
                 gross_val = shares * exit_price
@@ -334,7 +354,8 @@ with tab_single:
     run_btn = st.button(f"🚀 Run Single Backtest ({ticker})", type="primary")
 
     if run_btn:
-        if use_ma and not (fast_len < mid_len < slow_len):
+        is_pullback = use_ma and entry_mode.startswith("200 EMA Pullback")
+        if use_ma and (not is_pullback) and not (fast_len < mid_len < slow_len):
             st.error("❌ Invalid MA order: Fast MA must be less than Medium MA, and Medium MA must be less than Slow MA.")
         else:
             with st.spinner(f"Backtesting {ticker} ({interval}, {period})..."):
@@ -378,6 +399,7 @@ with tab_single:
                     fig_p.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], mode="lines", name=f"Fast {fast_len} {ma_type}", line=dict(color="#FF9900", width=1.6)), row=1, col=1)
                     fig_p.add_trace(go.Scatter(x=df.index, y=df["Mid_MA"], mode="lines", name=f"3rd {mid_len} {ma_type}", line=dict(color="#AB63FA", width=1.6)), row=1, col=1)
                     fig_p.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], mode="lines", name=f"Slow {slow_len} {ma_type}", line=dict(color="#19D3F3", width=1.6)), row=1, col=1)
+                    fig_p.add_trace(go.Scatter(x=df.index, y=df["EMA_200"], mode="lines", name="EMA_200", line=dict(color="#F59E0B", width=2.0, dash="dot")), row=1, col=1)
 
                 fig_p.add_trace(go.Scatter(x=entries_df.index, y=entries_df["Close"], mode="markers", name="Buy Signal", marker=dict(symbol="triangle-up", size=10, color="#00CC96")), row=1, col=1)
                 fig_p.update_yaxes(title_text="Price (₹)", row=1, col=1)
@@ -403,9 +425,6 @@ with tab_single:
                         )
                     else:
                         st.info("No trades were triggered with the current strategy settings.")
-    else:
-        st.info("👈 Left sidebar se strategy settings chunein aur upar **🚀 Run Single Backtest** par click karein, ya **🔍 Multi-Stock Scanner** tab par jayein.")
-
 
 # --- TAB 2: MULTI-STOCK SCANNER (RIGHT SIDE) ---
 with tab_scanner:
@@ -421,12 +440,13 @@ with tab_scanner:
     scan_btn = st.button("⚡ Scan & Compare All Stocks", type="primary")
 
     if scan_btn:
-        if use_ma and not (fast_len < mid_len < slow_len):
+        is_pullback = use_ma and entry_mode.startswith("200 EMA Pullback")
+        if use_ma and (not is_pullback) and not (fast_len < mid_len < slow_len):
             st.error("❌ Invalid MA order in sidebar: Fast MA < Medium MA < Slow MA hona chahiye.")
         else:
             symbols = [s.strip().upper() for s in watchlist_input.split(",") if s.strip()]
             if not symbols:
-                st.warning("⚠️ Kam se kam ek stock ticker enter karein.")
+                st.warning("⚠️please add at least one stock ticker.")
             else:
                 scan_rows = []
                 progress_bar = st.progress(0)
@@ -466,34 +486,3 @@ with tab_scanner:
 
                 status_text.empty()
                 progress_bar.empty()
-
-                scan_df = pd.DataFrame(scan_rows).sort_values(by="Strategy Return (%)", ascending=False).reset_index(drop=True)
-
-                # Top Highlights
-                best_stock = scan_df.iloc[0]
-                m1, m2, m3 = st.columns(3)
-                m1.metric("🏆 Top Performing Stock", best_stock["Stock"], f"{best_stock['Strategy Return (%)']}%")
-                m2.metric("🎯 Best Win Rate", scan_df.loc[scan_df["Win Rate (%)"].idxmax(), "Stock"], f"{scan_df['Win Rate (%)'].max()}%")
-                m3.metric("⚖️ Best Sharpe Ratio", scan_df.loc[scan_df["Sharpe Ratio"].idxmax(), "Stock"], f"{scan_df['Sharpe Ratio'].max()}")
-
-                st.dataframe(scan_df, use_container_width=True)
-
-                # Comparison Bar Chart
-                fig_bar = go.Figure()
-                fig_bar.add_trace(go.Bar(x=scan_df["Stock"], y=scan_df["Strategy Return (%)"], name="Strategy Return (%)", marker_color="#00CC96"))
-                fig_bar.add_trace(go.Bar(x=scan_df["Stock"], y=scan_df["Buy & Hold (%)"], name="Buy & Hold (%)", marker_color="#636EFA"))
-                fig_bar.update_layout(
-                    title="📊 Strategy Return vs Buy & Hold Across Watchlist",
-                    barmode="group",
-                    template=plotly_template,
-                    yaxis_title="Return (%)",
-                    height=380
-                )
-                st.plotly_chart(fig_bar, use_container_width=True)
-
-                st.download_button(
-                    label="⬇️ Download Multi-Stock Comparison (CSV)",
-                    data=scan_df.to_csv(index=False).encode("utf-8"),
-                    file_name=f"AlgoVault_Scanner_{interval}_{period}.csv",
-                    mime="text/csv"
-                )
