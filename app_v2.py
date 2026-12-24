@@ -8,20 +8,21 @@ import base64
 import os
 from PIL import Image
 
-# --- LOGO HELPER (CUSTOM SVG + OPTIONAL FILE/UPLOAD OVERRIDE) ---
+# --- LOGO HELPER (BULL SHIELD DEFAULT + OPTIONAL LOCAL FILE) ---
 LOGO_CANDIDATES = ["logo.png", "logo.svg", "logo.jpg", "logo.jpeg", "assets/logo.png", "assets/logo.svg"]
 
-DEFAULT_SVG_LOGO = """
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52" role="img" aria-label="AlgoVault Logo">
+DEFAULT_BULL_SVG = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52" role="img" aria-label="AlgoVault Bull Logo">
   <defs>
-    <linearGradient id="avGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#00CC96"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
+    <linearGradient id="shieldGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D4AF37"/>
+      <stop offset="100%" stop-color="#8C6A1F"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0F172A" stroke="url(#avGrad)" stroke-width="3"/>
-  <path d="M18 44 L30 18 L36 31 L46 20" fill="none" stroke="url(#avGrad)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="46" cy="20" r="4" fill="#F59E0B"/>
+  <path d="M32 4 L56 14 V32 C56 46 45 56 32 60 C19 56 8 46 8 32 V14 Z" fill="#08172B" stroke="url(#shieldGold)" stroke-width="3"/>
+  <path d="M16 38 C20 26 30 21 40 23 L46 18 L44 26 C47 30 47 37 42 42 L38 48 L33 46 L30 37 L23 44 Z" fill="#A51D36"/>
+  <path d="M39 22 C44 17 50 17 54 19 C49 22 45 24 41 25 Z" fill="#E2E8F0"/>
+  <circle cx="40" cy="30" r="1.8" fill="#F8FAFC"/>
 </svg>
 """.strip()
 
@@ -33,13 +34,13 @@ def find_local_logo():
 
 def load_favicon(path: str | None):
     if not path:
-        return "⚡"
+        return "🐂"
     if path.lower().endswith(".svg"):
         return path
     try:
         return Image.open(path)
     except Exception:
-        return "⚡"
+        return "🐂"
 
 def file_to_data_uri(path: str):
     ext = os.path.splitext(path)[1].lower()
@@ -54,15 +55,10 @@ def file_to_data_uri(path: str):
         b64 = base64.b64encode(f.read()).decode()
     return f"data:{mime};base64,{b64}"
 
-def upload_to_data_uri(uploaded_file):
-    mime = uploaded_file.type or "image/png"
-    b64 = base64.b64encode(uploaded_file.getvalue()).decode()
-    return f"data:{mime};base64,{b64}"
-
-_local_favicon = find_local_logo()
+_local_logo = find_local_logo()
 st.set_page_config(
     page_title="AlgoVault — Backtester & Scanner",
-    page_icon=load_favicon(_local_favicon),
+    page_icon=load_favicon(_local_logo),
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -77,7 +73,6 @@ if "scanner_meta" not in st.session_state:
 # --- THEME TOGGLE ---
 st.sidebar.header("🎨 Appearance")
 dark_mode = st.sidebar.toggle("🌙 Dark Mode", value=True)
-uploaded_logo = st.sidebar.file_uploader("Custom Logo (PNG/JPG/SVG)", type=["png", "jpg", "jpeg", "svg"])
 
 if dark_mode:
     bg_color = "#0e1117"
@@ -111,16 +106,12 @@ input, select, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] >
 </style>
 """, unsafe_allow_html=True)
 
-# --- HERO BANNER WITH CUSTOM LOGO ---
-if uploaded_logo is not None:
-    logo_uri = upload_to_data_uri(uploaded_logo)
-    logo_html = f'<img src="{logo_uri}" alt="AlgoVault Logo" style="height: 52px; width: auto; border-radius: 8px;" />'
+# --- HERO BANNER WITH BULL LOGO ---
+if _local_logo:
+    logo_uri = file_to_data_uri(_local_logo)
+    logo_html = f'<img src="{logo_uri}" alt="AlgoVault Bull Logo" style="height: 52px; width: auto; border-radius: 8px;" />'
 else:
-    if _local_favicon:
-        logo_uri = file_to_data_uri(_local_favicon)
-        logo_html = f'<img src="{logo_uri}" alt="AlgoVault Logo" style="height: 52px; width: auto; border-radius: 8px;" />'
-    else:
-        logo_html = DEFAULT_SVG_LOGO
+    logo_html = DEFAULT_BULL_SVG
 
 st.markdown(f"""
 <div style="display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-radius: 10px; background: {banner_bg}; border-left: 5px solid {border_color}; margin-bottom: 18px;">
@@ -241,160 +232,3 @@ def calc_rsi(series, period=14):
     avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_hist_data(sym, per, inter):
-    df = yf.download(sym, period=per, interval=inter, progress=False, threads=False)
-    if df is None or df.empty:
-        return pd.DataFrame()
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    return df[["Open", "High", "Low", "Close"]].dropna().copy()
-
-
-def run_strategy_engine(sym):
-    df = fetch_hist_data(sym, period, interval)
-    if df.empty:
-        return None, "No data found"
-
-    if use_ma:
-        df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
-        df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
-        df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
-        df["EMA_200"] = df["Close"].ewm(span=200, adjust=False).mean()
-
-    if use_rsi:
-        df["RSI"] = calc_rsi(df["Close"], rsi_period)
-
-    df.dropna(inplace=True)
-    if len(df) < 5:
-        return None, "Not enough candles"
-
-    # 1. MA Signals
-    if use_ma:
-        if entry_mode.startswith("200 EMA Pullback"):
-            was_far_above = ((df["High"] - df["EMA_200"]) / df["EMA_200"]).rolling(int(pb_lookback)).max().shift(1) > pb_away_pct
-            near_200 = (df["Close"] - df["EMA_200"]).abs() / df["EMA_200"] <= pb_near_pct
-            bounce_candle = (df["Close"] >= df["EMA_200"]) & (df["Close"] > df["Open"])
-
-            ma_entry = (was_far_above & near_200 & bounce_candle).fillna(False)
-            df["MA_Exit_Sig"] = (df["Close"] < df["EMA_200"]).shift(1).fillna(False) & (df["Close"] < df["EMA_200"])
-        elif entry_mode.startswith("Fast crosses above Medium"):
-            df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
-            df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
-            df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
-            df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
-            ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
-            df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
-        else:
-            df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
-            df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
-            df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
-            df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
-            ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
-            df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
-    else:
-        ma_entry = pd.Series(True, index=df.index)
-        df["MA_Exit_Sig"] = False
-
-    # 2. RSI Signals
-    if use_rsi:
-        df["Prev_RSI"] = df["RSI"].shift(1)
-        if active_strategy == "Only RSI":
-            if rsi_rule.startswith("Oversold Cross Up"):
-                rsi_entry = (df["Prev_RSI"] < rsi_lower) & (df["RSI"] >= rsi_lower)
-            else:
-                rsi_entry = (df["Prev_RSI"] <= 50) & (df["RSI"] > 50)
-        else:
-            rsi_entry = (df["RSI"] >= rsi_lower) & (df["RSI"] <= rsi_upper)
-    else:
-        rsi_entry = pd.Series(True, index=df.index)
-
-    df["Final_Entry"] = ma_entry & rsi_entry
-
-    capital = float(initial_capital)
-    shares = 0.0
-    in_position = False
-    entry_price = 0.0
-    entry_date = None
-    sl_price = 0.0
-    tp_price = 0.0
-    equity_curve = []
-    trades_log = []
-
-    for i in range(len(df)):
-        row = df.iloc[i]
-        dt = df.index[i]
-        open_p = float(row["Open"])
-        high_p = float(row["High"])
-        low_p = float(row["Low"])
-        close_p = float(row["Close"])
-        rsi_val = float(row["RSI"]) if use_rsi else 50.0
-        final_entry = bool(row["Final_Entry"])
-        ma_exit_sig = bool(row["MA_Exit_Sig"])
-
-        if in_position:
-            exit_price = None
-            exit_reason = ""
-
-            if low_p <= sl_price:
-                exit_price = min(open_p, sl_price)
-                exit_reason = "Stop-Loss Hit"
-            elif high_p >= tp_price:
-                exit_price = max(open_p, tp_price)
-                exit_reason = "Take-Profit Hit"
-            elif use_rsi and use_rsi_exit and rsi_val >= rsi_upper:
-                exit_price = close_p
-                exit_reason = f"RSI Overbought ({rsi_upper}+)"
-            elif use_ma and ma_exit_sig:
-                exit_price = close_p
-                exit_reason = "200 EMA Breakdown Exit" if entry_mode.startswith("200 EMA Pullback") else "MA Crossover Exit"
-
-            if exit_price is not None:
-                gross_val = shares * exit_price
-                exit_fee = gross_val * commission
-                capital = gross_val - exit_fee
-                pnl_rs = (exit_price - entry_price) * shares - exit_fee
-                pnl_pct = ((exit_price - entry_price) / entry_price) * 100
-                trades_log.append({
-                    "Entry Time": str(entry_date),
-                    "Entry Price (₹)": round(entry_price, 2),
-                    "Exit Time": str(dt),
-                    "Exit Price (₹)": round(exit_price, 2),
-                    "Exit Reason": exit_reason,
-                    "Net PnL (₹)": round(pnl_rs, 2),
-                    "Return (%)": round(pnl_pct, 2)
-                })
-                shares = 0.0
-                in_position = False
-
-        if (not in_position) and final_entry:
-            entry_price = close_p
-            entry_date = dt
-            entry_fee = capital * commission
-            investable = max(capital - entry_fee, 0.0)
-            shares = investable / entry_price if entry_price > 0 else 0.0
-            capital = 0.0
-            sl_price = entry_price * (1 - sl_pct)
-            tp_price = entry_price * (1 + tp_pct)
-            in_position = True
-
-        curr_eq = (shares * close_p) if in_position else capital
-        equity_curve.append(curr_eq)
-
-    df["Strategy_Equity"] = equity_curve
-    first_close = float(df["Close"].iloc[0])
-    df["Market_Equity"] = initial_capital * (df["Close"] / first_close)
-
-    final_strat = float(df["Strategy_Equity"].iloc[-1])
-    final_mkt = float(df["Market_Equity"].iloc[-1])
-    strat_ret = ((final_strat - initial_capital) / initial_capital) * 100
-    mkt_ret = ((final_mkt - initial_capital) / initial_capital) * 100
-
-    rolling_max = df["Strategy_Equity"].cummax()
-    drawdown = (df["Strategy_Equity"] - rolling_max) / rolling_max
-    max_dd = float(drawdown.min()) * 100
-
-    strat
