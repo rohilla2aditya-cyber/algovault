@@ -48,6 +48,14 @@ def upload_to_data_uri(uploaded_file):
     b64 = base64.b64encode(uploaded_file.getvalue()).decode()
     return f"data:{mime};base64,{b64}"
 
+_local_favicon = find_local_logo()
+st.set_page_config(
+    page_title="AlgoVault — Backtester & Scanner",
+    page_icon=_local_favicon if _local_favicon else "⚡",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
 if "scanner_df" not in st.session_state:
     st.session_state.scanner_df = None
 if "scanner_errors" not in st.session_state:
@@ -97,9 +105,8 @@ if uploaded_logo is not None:
     logo_uri = upload_to_data_uri(uploaded_logo)
     logo_html = f'<img src="{logo_uri}" alt="AlgoVault Logo" style="height: 52px; width: auto; border-radius: 8px;" />'
 else:
-    local_logo = find_local_logo()
-    if local_logo:
-        logo_uri = file_to_data_uri(local_logo)
+    if _local_favicon:
+        logo_uri = file_to_data_uri(_local_favicon)
         logo_html = f'<img src="{logo_uri}" alt="AlgoVault Logo" style="height: 52px; width: auto; border-radius: 8px;" />'
     else:
         logo_html = DEFAULT_SVG_LOGO
@@ -218,59 +225,3 @@ def calc_ma(series, length, kind):
 
 def calc_rsi(series, period=14):
     delta = series.diff()
-    gain = delta.clip(lower=0)
-    loss = -1 * delta.clip(upper=0)
-    avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_hist_data(sym, per, inter):
-    df = yf.download(sym, period=per, interval=inter, progress=False, threads=False)
-    if df is None or df.empty:
-        return pd.DataFrame()
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    return df[["Open", "High", "Low", "Close"]].dropna().copy()
-
-
-def run_strategy_engine(sym):
-    df = fetch_hist_data(sym, period, interval)
-    if df.empty:
-        return None, "No data found"
-
-    if use_ma:
-        df["Fast_MA"] = calc_ma(df["Close"], fast_len, ma_type)
-        df["Mid_MA"] = calc_ma(df["Close"], mid_len, ma_type)
-        df["Slow_MA"] = calc_ma(df["Close"], slow_len, ma_type)
-        df["EMA_200"] = df["Close"].ewm(span=200, adjust=False).mean()
-
-    if use_rsi:
-        df["RSI"] = calc_rsi(df["Close"], rsi_period)
-
-    df.dropna(inplace=True)
-    if len(df) < 5:
-        return None, "Not enough candles"
-
-    # 1. MA Signals
-    if use_ma:
-        if entry_mode.startswith("200 EMA Pullback"):
-            was_far_above = ((df["High"] - df["EMA_200"]) / df["EMA_200"]).rolling(int(pb_lookback)).max().shift(1) > pb_away_pct
-            near_200 = (df["Close"] - df["EMA_200"]).abs() / df["EMA_200"] <= pb_near_pct
-            bounce_candle = (df["Close"] >= df["EMA_200"]) & (df["Close"] > df["Open"])
-
-            ma_entry = (was_far_above & near_200 & bounce_candle).fillna(False)
-            df["MA_Exit_Sig"] = (df["Close"] < df["EMA_200"]).shift(1).fillna(False) & (df["Close"] < df["EMA_200"])
-        elif entry_mode.startswith("Fast crosses above Medium"):
-            df["Bull_Cond"] = (df["Fast_MA"] > df["Mid_MA"]) & (df["Mid_MA"] > df["Slow_MA"])
-            df["Bear_Exit"] = df["Fast_MA"] < df["Mid_MA"]
-            df["Prev_Bull"] = df["Bull_Cond"].shift(1).fillna(False)
-            df["Prev_Bear_Exit"] = df["Bear_Exit"].shift(1).fillna(False)
-            ma_entry = df["Bull_Cond"] & (~df["Prev_Bull"])
-            df["MA_Exit_Sig"] = df["Bear_Exit"] & (~df["Prev_Bear_Exit"])
-        else:
-            df["Bull_Cond"] = (df["Fast_MA"] > df["Slow_MA"]) & (df["Fast_MA"] > df["Mid_MA"])
-            df["Bear_Exit"] = df["Fast_MA"] < df["Slow_MA"]
-            df["Prev_Bull"]
