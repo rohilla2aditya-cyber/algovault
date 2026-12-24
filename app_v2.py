@@ -185,11 +185,26 @@ def apply_preset(name: str):
     for k, v in preset.items():
         st.session_state[k] = v
     st.session_state.active_preset_name = name
+    st.session_state.quick_preset_selector = name
 
-# --- THEME TOGGLE ---
+# --- SIDEBAR: QUICK SWITCH + APPEARANCE ---
+preset_names = list(st.session_state.strategy_presets.keys())
+if st.session_state.get("quick_preset_selector") not in preset_names:
+    st.session_state.quick_preset_selector = st.session_state.active_preset_name
+
+st.sidebar.header("⚡ Quick Strategy Switch")
+selected_quick = st.sidebar.selectbox(
+    "Saved Preset",
+    preset_names,
+    key="quick_preset_selector",
+    label_visibility="collapsed",
+)
+if selected_quick != st.session_state.active_preset_name:
+    apply_preset(selected_quick)
+    st.rerun()
+
 st.sidebar.header("🎨 Appearance")
 dark_mode = st.sidebar.toggle("🌙 Dark Mode", value=True)
-st.sidebar.caption(f"Active Preset: **{st.session_state.active_preset_name}**")
 
 if dark_mode:
     bg_color = "#0e1117"
@@ -236,7 +251,7 @@ st.markdown(f"""
     {logo_html}
     <div>
         <h1 style="margin: 0; color: {text_color} !important; font-size: 2rem; line-height: 1.1;">AlgoVault</h1>
-        <p style="margin: 4px 0 0 0; color: {subtext_color} !important; font-size: 0.95rem;">Dcode Markets. Test Strategies</p>
+        <p style="margin: 4px 0 0 0; color: {subtext_color} !important; font-size: 0.95rem;">Dcode Markets. Test Strategies · Active: {st.session_state.active_preset_name}</p>
     </div>
 </div>
 """, unsafe_allow_html=True)
@@ -325,4 +340,10 @@ if use_rsi:
         rsi_lower = st.number_input("Min / Oversold", min_value=1, max_value=99, key="rsi_lower")
     with col_r2:
         rsi_upper = st.number_input("Max / Overbought", min_value=1, max_value=99, key="rsi_upper")
-    use_rsi_exit = st
+    use_rsi_exit = st.sidebar.checkbox("Exit trade when RSI hits Overbought?", key="use_rsi_exit")
+else:
+    rsi_rule = st.session_state.get("rsi_rule", "")
+    rsi_period = int(st.session_state.get("rsi_period", 14))
+    rsi_lower = int(st.session_state.get("rsi_lower", 30))
+    rsi_upper = int(st.session_state.get("rsi_upper", 70))
+    use_rsi_
