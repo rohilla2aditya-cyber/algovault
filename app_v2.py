@@ -8,7 +8,7 @@ import base64
 import os
 
 # --- LOGO HELPER ---
-LOGO_PATH = "logo.png"  # Place your logo.png in the same folder as app.py
+LOGO_PATH = "logo.png"
 
 def get_base64_image(path):
     if os.path.exists(path):
@@ -17,16 +17,8 @@ def get_base64_image(path):
     return None
 
 logo_b64 = get_base64_image(LOGO_PATH)
-
-st.set_page_config(
-    page_title="AlgoVault",
-    page_icon=LOGO_PATH if os.path.exists(LOGO_PATH) else "⚡",
-    layout="wide"
-)
-
-if os.path.exists(LOGO_PATH):
-    st.logo(LOGO_PATH)
-
+if not logo_b64:
+    st.error(f"Logo file nahi mili! Current folder files: {os.listdir('.')}")
 if "scanner_df" not in st.session_state:
     st.session_state.scanner_df = None
 if "scanner_errors" not in st.session_state:
