@@ -548,4 +548,64 @@ with tab_scanner:
                             "Alpha vs Market (%)": round(res["strat_ret"] - res["mkt_ret"], 2),
                             "Total Trades": res["total_trades"],
                             "Win Rate (%)": round(res["win_rate"], 1),
-                            "Max Drawdown (%)": round(res["max_dd"], 2
+                            "Max Drawdown (%)": round(res["max_dd"], 2),
+                            "Profit Factor": pf_display,
+                            "Sharpe Ratio": round(res["sharpe"], 2)
+                        })
+                    else:
+                        errors.append(f"{sym}: {err}")
+                        scan_rows.append({
+                            "Stock": sym,
+                            "Final Capital (₹)": 0,
+                            "Strategy Return (%)": 0.0,
+                            "Buy & Hold (%)": 0.0,
+                            "Alpha vs Market (%)": 0.0,
+                            "Total Trades": 0,
+                            "Win Rate (%)": 0.0,
+                            "Max Drawdown (%)": 0.0,
+                            "Profit Factor": 0.0,
+                            "Sharpe Ratio": 0.0
+                        })
+                    progress_bar.progress((idx + 1) / len(symbols))
+
+                status_text.empty()
+                progress_bar.empty()
+
+                scan_df = pd.DataFrame(scan_rows).sort_values(by="Strategy Return (%)", ascending=False).reset_index(drop=True)
+                st.session_state.scanner_df = scan_df
+                st.session_state.scanner_errors = errors
+                st.session_state.scanner_meta = f"{active_strategy} | {interval} | {period}"
+
+    if st.session_state.scanner_errors:
+        st.warning("⚠️ Kuch tickers ka data fetch nahi hua: " + " ; ".join(st.session_state.scanner_errors))
+
+    if st.session_state.scanner_df is not None and not st.session_state.scanner_df.empty:
+        scan_df = st.session_state.scanner_df
+        st.caption(f"Last Scan: **{st.session_state.scanner_meta}**")
+
+        best_stock = scan_df.iloc[0]
+        m1, m2, m3 = st.columns(3)
+        m1.metric("🏆 Top Performing Stock", best_stock["Stock"], f"{best_stock['Strategy Return (%)']}%")
+        m2.metric("🎯 Best Win Rate", scan_df.loc[scan_df["Win Rate (%)"].idxmax(), "Stock"], f"{scan_df['Win Rate (%)'].max()}%")
+        m3.metric("⚖️ Best Sharpe Ratio", scan_df.loc[scan_df["Sharpe Ratio"].idxmax(), "Stock"], f"{scan_df['Sharpe Ratio'].max()}")
+
+        st.dataframe(scan_df, use_container_width=True)
+
+        fig_bar = go.Figure()
+        fig_bar.add_trace(go.Bar(x=scan_df["Stock"], y=scan_df["Strategy Return (%)"], name="Strategy Return (%)", marker_color="#00CC96"))
+        fig_bar.add_trace(go.Bar(x=scan_df["Stock"], y=scan_df["Buy & Hold (%)"], name="Buy & Hold (%)", marker_color="#636EFA"))
+        fig_bar.update_layout(
+            title="📊 Strategy Return vs Buy & Hold Across Watchlist",
+            barmode="group",
+            template=plotly_template,
+            yaxis_title="Return (%)",
+            height=380
+        )
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+        st.download_button(
+            label="⬇️ Download Multi-Stock Comparison (CSV)",
+            data=scan_df.to_csv(index=False).encode("utf-8"),
+            file_name=f"AlgoVault_Scanner_{interval}_{period}.csv",
+            mime="text/csv"
+        )
