@@ -4,8 +4,28 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+import base64
+import os
 
-st.set_page_config(page_title="AlgoVault", page_icon="⚡", layout="wide")
+# --- LOGO HELPER ---
+LOGO_PATH = "logo.png"  # Place your logo.png in the same folder as app.py
+
+def get_base64_image(path):
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return base64.b64encode(f.read()).decode()
+    return None
+
+logo_b64 = get_base64_image(LOGO_PATH)
+
+st.set_page_config(
+    page_title="AlgoVault",
+    page_icon=LOGO_PATH if os.path.exists(LOGO_PATH) else "⚡",
+    layout="wide"
+)
+
+if os.path.exists(LOGO_PATH):
+    st.logo(LOGO_PATH)
 
 if "scanner_df" not in st.session_state:
     st.session_state.scanner_df = None
@@ -50,10 +70,19 @@ input, select, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] >
 </style>
 """, unsafe_allow_html=True)
 
+# --- HERO BANNER WITH CUSTOM LOGO ---
+if logo_b64:
+    logo_html = f'<img src="data:image/png;base64,{logo_b64}" style="height: 52px; width: auto; border-radius: 8px;" />'
+else:
+    logo_html = '<span style="font-size: 2.2rem; line-height: 1;">⚡</span>'
+
 st.markdown(f"""
-<div style="padding: 14px 20px; border-radius: 10px; background: {banner_bg}; border-left: 5px solid {border_color}; margin-bottom: 18px;">
-    <h1 style="margin: 0; color: {text_color} !important; font-size: 2rem;">⚡ AlgoVault</h1>
-    <p style="margin: 4px 0 0 0; color: {subtext_color} !important; font-size: 0.95rem;">Dcode Markets. Test Strategies</p>
+<div style="display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-radius: 10px; background: {banner_bg}; border-left: 5px solid {border_color}; margin-bottom: 18px;">
+    {logo_html}
+    <div>
+        <h1 style="margin: 0; color: {text_color} !important; font-size: 2rem; line-height: 1.1;">AlgoVault</h1>
+        <p style="margin: 4px 0 0 0; color: {subtext_color} !important; font-size: 0.95rem;">Dcode Markets. Test Strategies</p>
+    </div>
 </div>
 """, unsafe_allow_html=True)
 
